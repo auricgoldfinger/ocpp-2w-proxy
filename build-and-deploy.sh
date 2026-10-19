@@ -7,7 +7,7 @@
 #   build    podman build --platform=linux/amd64 -> ocpp-2w-proxy:$VERSION + :latest
 #            from the Dockerfile (then prunes old dated tags + dangling images)
 #   save     podman save   -> ocpp-2w-proxy-$VERSION.tar.gz in script dir
-#   ship     scp the tarball to the NAS, ssh docker load, prune old NAS tags
+#   ship     scp the tarball to the NAS, ssh docker load, prune old NAS images
 #   all      test + build + save + ship (default)
 #   clean    remove local *.tar.gz artefacts and prune old images
 #
@@ -165,23 +165,37 @@ cmd_ship() {
   # The first `sudo docker load` prompts once; the later `sudo` calls reuse the
   # cached sudo ticket (same PTY, within sudo's default grace window). `&&`
   # chaining aborts the rest if any step fails. The `docker tag` runs before
-  # the prune so the image it superseded turns dangling and is removed too.
+  # the prune so the image it superseded is left untagged and is removed too.
+  #
+  # Stale images are found by the OCI title label the Dockerfile sets, so the
+  # untagged (<none>) leftovers of earlier loads are caught while other apps'
+  # images on the NAS are never touched (no device-wide `docker image prune`).
+  # The image the running app still uses can't be removed until the app is
+  # restarted; the next ship removes it.
+  local label="label=org.opencontainers.image.title=${IMAGE_NAME}"
   ssh -t "$NAS_SSH_HOST" "\
     echo '[+] docker load' && \
     sudo docker load -i '${NAS_TMP_DIR}/${TARBALL}' && \
     echo '[+] tagging localhost/${IMAGE_NAME}:latest (TrueNAS custom apps reference it that way)' && \
     sudo docker tag '${IMAGE_NAME}:latest' 'localhost/${IMAGE_NAME}:latest' && \
-    echo '[+] pruning old tags / dangling images / tarball' && \
+    echo '[+] pruning old tags / stale images / tarball' && \
     { for t in \$(sudo docker image ls '${IMAGE_NAME}' --format '{{.Tag}}'); do \
         case \"\$t\" in latest|'${VERSION}'|'<none>') continue;; esac; \
         sudo docker rmi '${IMAGE_NAME}':\"\$t\" >/dev/null 2>&1 \
           && echo \"  removed ${IMAGE_NAME}:\$t\" \
           || echo \"  could not remove ${IMAGE_NAME}:\$t (in use?)\"; \
       done; \
-      sudo docker image prune -f >/dev/null 2>&1 || true; \
+      keep=\$(sudo docker image inspect --format '{{.Id}}' '${IMAGE_NAME}:latest'); \
+      for id in \$(sudo docker image ls -q --no-trunc --filter '${label}'); do \
+        [ \"\$id\" = \"\$keep\" ] && continue; \
+        short=\$(echo \"\$id\" | cut -c8-19); \
+        sudo docker rmi \"\$id\" >/dev/null 2>&1 \
+          && echo \"  removed stale image \$short\" \
+          || echo \"  kept stale image \$short (in use by the app; removed on the next ship after a restart)\"; \
+      done; \
       rm -f '${NAS_TMP_DIR}/${TARBALL}'; } && \
     echo '[+] docker image ls' && \
-    sudo docker image ls --format '  {{.Repository}}:{{.Tag}}  {{.CreatedSince}}  {{.Size}}' | grep '${IMAGE_NAME}'"
+    sudo docker image ls --filter '${label}' --format '  {{.ID}}  {{.Repository}}:{{.Tag}}  {{.CreatedSince}}  {{.Size}}'"
 
   ok "Shipped ${IMAGE_NAME}:${VERSION} (+ :latest) to ${NAS_SSH_HOST}"
   cat <<EOF
