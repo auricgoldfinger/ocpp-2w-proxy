@@ -450,6 +450,11 @@ input {
   white-space: nowrap;
 }
 
+/* Centred like the lane cells below it (.cell). */
+.lane-head {
+  text-align: center;
+}
+
 .lane-head--primary {
   color: var(--fg);
   font-weight: 700;
