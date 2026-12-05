@@ -18,11 +18,14 @@ async def test_the_charger_link_is_reported_up_and_down(primary, start_proxy, fl
     await eventually(lambda: flow.links_of("charger") == [True, False])
 
 
-async def test_an_unauthorized_id_tag_is_withheld_from_the_primary(primary, secondary, start_proxy, flow):
+async def test_an_unauthorized_id_tag_is_withheld_from_every_backend(primary, secondary, start_proxy, flow):
     charger = await attached_charger(await start_proxy(primary.url, secondary.url))
 
-    await charger.call("Authorize", {"idTag": "0000"})
+    await charger.call("StartTransaction", {"connectorId": 1, "idTag": "0000", "meterStart": 0, "timestamp": "t"})
 
-    [decision] = flow.with_reason(Reason.WITHHELD_UNAUTHORIZED)
-    assert (decision.peer, decision.call.action) == ("primary", "Authorize")
+    decisions = flow.with_reason(Reason.WITHHELD_UNAUTHORIZED)
+    assert sorted((d.peer, d.call.action) for d in decisions) == [
+        ("primary", "StartTransaction"),
+        ("tap", "StartTransaction"),
+    ]
     await charger.close()

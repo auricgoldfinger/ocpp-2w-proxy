@@ -33,13 +33,12 @@ Details that make this work in practice:
   knows the primary's, so the proxy remembers which id each secondary assigned to it and rewrites
   `MeterValues`/`StopTransaction` (to that secondary) and `RemoteStopTransaction` (from it).
   The mapping is stored on disk.
-- **Unauthorized sessions stay away from the primary.** An `Authorize` or `StartTransaction`
+- **Unauthorized sessions stay away from every backend.** An `Authorize` or `StartTransaction`
   whose `idTag` is empty or all zeros (some chargers start such a session on plug-in) is never
-  sent to the primary. The proxy answers it `Invalid` itself, so the charger ends the session as
+  sent to the primary or a secondary, so no backend can accept it or start charging on it. The proxy answers it `Invalid` itself, so the charger ends the session as
   it would for an unknown card. For a start, the proxy makes up a `transactionId` that counts
   down from 2147483647 and skips ids in use. The session's `MeterValues` and `StopTransaction`
-  are withheld from the primary too. The secondaries still receive all of it, so they show that
-  it happened.
+  are withheld from every backend too. The monitor shows each of these calls as withheld.
 - **Message ids.** Every backend command is given a fresh unique id on its way to the charger,
   so both backends using the same id (e.g. counters) cannot get each other's replies.
 - **Card authorisation** is decided by the primary (register your RFID card in Tap). Whenever a
@@ -268,7 +267,7 @@ with one **leg** per peer:
 
 - **delivered**, or delivered late after an outage (**queued**, then delivered);
 - **blocked** (a policy answered with a canned CallResult) or **refused** (a proxy CallError);
-- **withheld** from the primary (unauthorized idTag), **dropped** (with the reason) or **failed**;
+- **withheld** from a backend (unauthorized idTag), **dropped** (with the reason) or **failed**;
 - **not sent** to a secondary whose `forward_actions` lack the action;
 - rewrites: a transactionId (`⇄tx 10216 → 1791822333`), idTag or charging profile changed for a leg.
 

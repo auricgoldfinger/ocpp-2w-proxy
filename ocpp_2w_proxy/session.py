@@ -7,8 +7,8 @@ Routing rules (OCPP 1.6J):
   backend Call         -> policy -> charger with a proxy-unique id, or answered by the proxy
   charger CallResult/  -> the backend that issued the command, with its original id
            CallError
-  charger Call of an   -> every forwarding secondary only; the proxy answers the charger
-  unauthorized idTag      "Invalid" itself (withheld_calls)
+  charger Call of an   -> no backend; the proxy answers the charger "Invalid" itself
+  unauthorized idTag      (withheld_calls)
   secondary remote     -> forwarded as a resume with the stopped session's idTag, when the
   start after its own     policy has resume_own_stops (session_resume); otherwise policy
   remote stop
@@ -208,11 +208,12 @@ class ChargerSession:
             await self._close_primary_unavailable()
 
     async def _relay_withheld(self, call: Call, withheld: Withheld) -> None:
-        """An unauthorized idTag's call: the secondaries see it, the primary never does."""
-        logger.info("%s %s of an unauthorized idTag withheld from the primary", self.charger_id, call.action)
+        """An unauthorized idTag's call: no backend sees it, so none can accept or start it."""
+        logger.info("%s %s of an unauthorized idTag withheld from every backend", self.charger_id, call.action)
         self._traffic.decided(self._primary.name, call, Reason.WITHHELD_UNAUTHORIZED)
         for channel in self._secondaries.values():
-            channel.submit(call, start_ref=withheld.start_ref)
+            if channel.forwards(call.action):
+                self._traffic.decided(channel.name, call, Reason.WITHHELD_UNAUTHORIZED)
         await self._send_to_charger(withheld.reply)
 
     async def _close_primary_unavailable(self) -> None:

@@ -111,11 +111,13 @@ SCENARIOS = {
         [
             received(0.0, "charger", START),
             decided(0.1, "primary", Reason.WITHHELD_UNAUTHORIZED),
-            sent(0.1, "ha", START),
-            received(0.2, "ha", CallResult("t1", {"transactionId": 3})),
+            decided(0.1, "ha", Reason.WITHHELD_UNAUTHORIZED),
         ],
         {"outcome": "withheld", "problem": False, "id_tag": "***4F2A", "connector_id": 1, "transaction_id": None},
-        {"primary": {"outcome": "withheld", "reason": "WITHHELD_UNAUTHORIZED"}, "ha": {"outcome": "delivered"}},
+        {
+            "primary": {"outcome": "withheld", "reason": "WITHHELD_UNAUTHORIZED"},
+            "ha": {"outcome": "withheld", "reason": "WITHHELD_UNAUTHORIZED"},
+        },
     ),
     "start takes its tx from the primary reply": (
         [

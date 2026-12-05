@@ -50,27 +50,25 @@ async def test_vendor_data_transfer_not_sent_to_secondary(primary, secondary, st
     await charger.close()
 
 
-async def test_unauthorized_session_is_withheld_from_the_primary(primary, secondary, start_proxy):
+async def test_unauthorized_session_is_withheld_from_every_backend(primary, secondary, start_proxy):
     primary.responder = with_transaction(100)
     secondary.responder = with_transaction(9)
     url = await start_proxy(primary.url, secondary.url)
     charger = await FakeCharger.connect(url, CHARGER_ID)
     await secondary.connected.wait()
 
+    assert (await charger.call("Authorize", {"idTag": "0" * 20}))[2] == {"idTagInfo": {"status": "Invalid"}}
     start = await charger.call("StartTransaction", {**START, "idTag": "0" * 20})
     assert start[2] == {"transactionId": 2147483647, "idTagInfo": {"status": "Invalid"}}
-    await secondary.wait_for_call("StartTransaction")
-
     await charger.call("MeterValues", {"connectorId": 1, "transactionId": 2147483647, "meterValue": []})
     await charger.call("StopTransaction", {"transactionId": 2147483647, "meterStop": 7, "timestamp": "t"})
-    assert (await secondary.wait_for_call("MeterValues"))[0]["transactionId"] == 9
-    assert (await secondary.wait_for_call("StopTransaction"))[0]["transactionId"] == 9
 
-    # A real card afterwards still goes to the primary.
+    # A real card afterwards still goes everywhere; the secondary saw nothing before it.
     assert (await charger.call("StartTransaction", START))[2]["transactionId"] == 100
-    assert [p["idTag"] for a, p in primary.calls if a == "StartTransaction"] == [START["idTag"]]
-    assert "MeterValues" not in primary.actions()
-    assert "StopTransaction" not in primary.actions()
+    await secondary.wait_for_call("StartTransaction")
+    for backend in (primary, secondary):
+        assert [p["idTag"] for a, p in backend.calls if a == "StartTransaction"] == [START["idTag"]]
+        assert not {"Authorize", "MeterValues", "StopTransaction"} & set(backend.actions())
     await charger.close()
 
 

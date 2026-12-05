@@ -1,11 +1,11 @@
-"""Charger calls the primary backend must never see: those of an unauthorized idTag.
+"""Charger calls no backend may see: those of an unauthorized idTag.
 
 Some chargers start a session with an empty or all-zeros idTag the moment a car is
-plugged in. The primary would record it as a session of its own; instead the proxy
-answers the charger itself with "Invalid", so the charger ends it as it would for an
-unknown card. The secondaries still receive these calls, so they can tell it happened.
-The session's transactionId is made up by the proxy, so its MeterValues and
-StopTransaction are withheld from the primary as well.
+plugged in. A backend would record it as a session of its own, or answer it Accepted
+and keep the charger trying to charge; instead the proxy answers the charger itself
+with "Invalid", so the charger ends it as it would for an unknown card. The session's
+transactionId is made up by the proxy, so its MeterValues and StopTransaction are
+withheld from every backend as well.
 """
 
 from __future__ import annotations
@@ -22,10 +22,9 @@ _INVALID = {"status": "Invalid"}
 
 @dataclass(frozen=True)
 class Withheld:
-    """The proxy's own answer to the charger; start_ref links a withheld start for the secondaries."""
+    """The proxy's own answer to the charger."""
 
     reply: CallResult
-    start_ref: str | None = None
 
 
 def is_unauthorized_id_tag(tag: Any) -> bool:
@@ -33,7 +32,7 @@ def is_unauthorized_id_tag(tag: Any) -> bool:
 
 
 def withhold(call: Call, transactions: TransactionMap) -> Withheld | None:
-    """The proxy's answer if this call must not reach the primary; None if it goes there as usual."""
+    """The proxy's answer if this call must not reach any backend; None if it is relayed as usual."""
     handler = _HANDLERS.get(call.action)
     return handler(call, transactions) if handler else None
 
@@ -47,9 +46,8 @@ def _authorize(call: Call, transactions: TransactionMap) -> Withheld | None:
 def _start_transaction(call: Call, transactions: TransactionMap) -> Withheld | None:
     if not is_unauthorized_id_tag(call.payload.get("idTag")):
         return None
-    start_ref = new_message_id()
-    transaction_id = transactions.withheld_started(start_ref)
-    return Withheld(CallResult(call.id, {"transactionId": transaction_id, "idTagInfo": dict(_INVALID)}), start_ref)
+    transaction_id = transactions.withheld_started(new_message_id())
+    return Withheld(CallResult(call.id, {"transactionId": transaction_id, "idTagInfo": dict(_INVALID)}))
 
 
 def _meter_values(call: Call, transactions: TransactionMap) -> Withheld | None:

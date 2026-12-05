@@ -24,13 +24,11 @@ def test_other_tags_are_not(tag):
 def test_authorize_is_answered_invalid(txmap):
     withheld = withhold(Call("1", "Authorize", {"idTag": "0000"}), txmap)
     assert withheld.reply.payload == {"idTagInfo": {"status": "Invalid"}}
-    assert withheld.start_ref is None
 
 
 def test_start_gets_a_proxy_made_transaction(txmap):
     withheld = withhold(Call("1", "StartTransaction", {"connectorId": 1, "idTag": "0000"}), txmap)
     assert withheld.reply.payload == {"transactionId": 2147483647, "idTagInfo": {"status": "Invalid"}}
-    assert withheld.start_ref is not None
     assert txmap.is_withheld(2147483647)
 
 

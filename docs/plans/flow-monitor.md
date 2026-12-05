@@ -5,7 +5,7 @@
 Today the proxy only logs **wire frames** as text (`traffic_log.py`). You can see that a message went
 somewhere, but not **why** a message did *not* go somewhere. Cases like these are invisible:
 - a Command answered by the proxy (canned reply or policy refusal);
-- a call withheld from the primary (unauthorized idTag);
+- a call withheld from the backends (unauthorized idTag);
 - a message queued during an outage or dropped on overflow;
 - a secondary that is not configured for an action;
 - a transactionId that was rewritten.
