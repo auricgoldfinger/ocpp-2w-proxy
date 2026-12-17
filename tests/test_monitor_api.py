@@ -362,3 +362,40 @@ async def test_a_listing_over_the_frame_budget_is_503_query_too_large(charge_mon
     reply = await get(charge_monitor, "/api/charge-sessions")
 
     assert (reply.status, reply.json()["error"]) == (503, "query_too_large")
+
+
+async def test_a_csv_listing_is_an_attachment_with_a_row_per_quarter(charge_monitor):
+    reply = await get(charge_monitor, "/api/charge-sessions?format=csv&csv_style=eu")
+
+    assert reply.status == 200
+    assert reply.headers["content-type"] == "text/csv; charset=utf-8"
+    assert reply.headers["content-disposition"] == 'attachment; filename="charge-sessions.csv"'
+    lines = reply.body.decode().splitlines()
+    assert lines[0].startswith("session_id;charger_id;")
+    cells = [line.split(";") for line in lines[1:]]
+    assert [row[22] for row in cells if row[0] == SESSION_ID] == ["0,960", "1,800", "0,180"]
+
+
+async def test_a_csv_page_names_its_next_cursor_in_a_header(tmp_path, serve_http):
+    def populate(conn):
+        write_worked_example(conn)
+        store(conn, 2001, charge_start(T0 + 3600))
+
+    served, reader, writer = await serve_monitor(tmp_path, serve_http, populate, lambda: T0 + 86400)
+    try:
+        reply = await get(served, "/api/charge-sessions?format=csv&limit=1")
+    finally:
+        served.hub.close()
+        await reader.close()
+        await writer.close()
+
+    assert reply.status == 200
+    assert reply.headers["x-next-cursor"]
+
+
+async def test_a_csv_detail_is_200(charge_monitor):
+    reply = await get(charge_monitor, f"/api/charge-sessions/{SESSION_ID}?format=csv")
+
+    assert reply.status == 200
+    assert reply.headers["content-disposition"] == f'attachment; filename="charge-session-{SESSION_ID}.csv"'
+    assert len(reply.body.decode().splitlines()) == 4

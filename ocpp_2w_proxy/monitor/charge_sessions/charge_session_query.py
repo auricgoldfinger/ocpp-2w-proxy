@@ -9,7 +9,7 @@ from sqlite3 import Connection
 from zoneinfo import ZoneInfo
 
 from .. import queries
-from . import json_view, session_locator
+from . import csv_export, json_view, session_locator
 from .rendered import Rendered
 from .session_assembly import ChargeSession, assemble
 from .session_locator import Anchor, RawSession, SessionFilter, find_anchor, find_anchors, load_sessions
@@ -43,8 +43,8 @@ _STATUS: dict[str | None, Callable[[ChargeSession], bool]] = {
     "running": lambda s: s.in_progress,
     "stopped": lambda s: not s.in_progress,
 }
-LIST_RENDERERS = {"json": json_view.render_list}
-DETAIL_RENDERERS = {"json": json_view.render_detail}
+LIST_RENDERERS = {"json": json_view.render_list, "csv": csv_export.render_list}
+DETAIL_RENDERERS = {"json": json_view.render_detail, "csv": csv_export.render_detail}
 
 
 def list_charge_sessions(
