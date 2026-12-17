@@ -15,10 +15,15 @@ Requests for the proxy's debug endpoint, which sends raw OCPP 1.6 CALLs to the c
 | `baseUrl`   | `http://127.0.0.1:8322` | Debug listener of the proxy              |
 | `chargerId` | `99224881`              | Charger to send commands to              |
 | `timeout`   | `30`                    | Seconds to wait for the charger's answer |
+| `monitorUrl` | `http://127.0.0.1:8323` | Listener of the Monitor (`[monitor] enabled = true`) |
+| `sessionId` | `4611686018427390001`   | `session_id` of a charge session, for the detail request |
+
+The `production` environment points `monitorUrl` at `http://192.168.0.10:8323`. That only works when the Monitor's listen address is set to the LAN; by default it listens on 127.0.0.1 only.
 
 ## Layout
 
 - `chargers/list-chargers.bru`: `GET /debug/chargers`.
+- `monitor/`: read-only requests for the Monitor API's charge sessions (`GET /api/charge-sessions`, with quarters, as a month of CSV, and one session's detail).
 - `commands/`: one request per charger-bound OCPP 1.6 action (SetChargingProfile has a TxDefaultProfile and a TxProfile variant). Each has a docs tab with side effects and, for dangerous actions, a hardware-risk note.
 - `diagnostics/`: the SetChargingProfile troubleshooting playbook, numbered in the order to run it.
 

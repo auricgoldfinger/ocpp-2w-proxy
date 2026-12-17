@@ -83,8 +83,15 @@ CREATE INDEX monitor_gaps_charger ON monitor_gaps (charger_id, from_at);
 # Why a link went down (who closed it), or how it came up (whether the primary's boot was replayed).
 _LINK_NOTES_V2 = "ALTER TABLE links ADD COLUMN note TEXT;"
 
+# Keyset listing of charge sessions by their StartTransaction. Written as action = '...', not IN (...): the SQLite
+# planner does not use a partial index declared with IN.
+_SESSION_INDEXES_V3 = """
+CREATE INDEX exchanges_starts ON exchanges (started_at) WHERE action = 'StartTransaction';
+CREATE INDEX exchanges_charger_starts ON exchanges (charger_id, started_at) WHERE action = 'StartTransaction';
+"""
+
 # Applied in order; PRAGMA user_version counts how many already ran. Append only, never edit.
-MIGRATIONS: tuple[str, ...] = (_SCHEMA_V1, _LINK_NOTES_V2)
+MIGRATIONS: tuple[str, ...] = (_SCHEMA_V1, _LINK_NOTES_V2, _SESSION_INDEXES_V3)
 
 # A later write keeps what the first one decided: origin, started_at and not_sent.
 _UPSERT_EXCHANGES = """

@@ -246,3 +246,16 @@ wins: the monitor drops events rather than delay a frame.
 
 *Done when:* the plan's Verification section passes, including the manual check that no unmasked
 idTag, AuthorizationKey or URL password appears in the UI or in `monitor.sqlite`.
+
+### Charge sessions follow-ups
+
+Found while building the charge-session energy report (FR-029, UC-009, [plans/charge-session-quarters](plans/charge-session-quarters/README.md)).
+
+- [ ] **Transaction-id collision in `session_summary`:** `queries.py:122-153` (`GET /api/sessions/{tx}`) filters on
+  `transaction_id` alone, so two chargers, or a charger after a reset, can share one aggregate. Identify a session
+  by the exchange id of its StartTransaction, as `/api/charge-sessions` does.
+  *Done when:* `/api/sessions/{tx}` no longer mixes sessions, or is replaced by the charge-session detail.
+- [ ] **History beyond Monitor retention:** the report only covers the retention period (default 90 days). The
+  owner has declined persistent session tables for now; revisit if bills need to be checked after more than 90 days.
+- [ ] **Sessions whose Start was purged are not listed:** sessions are found only through their StartTransaction.
+  A session whose start was purged while its MeterValues remain is accepted as lost.

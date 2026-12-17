@@ -57,6 +57,21 @@ def test_a_version_1_database_keeps_its_links_and_gains_their_note(tmp_path):
     connection.close()
 
 
+def test_a_version_2_database_keeps_its_rows_and_gains_the_start_indexes(tmp_path):
+    connection = sqlite3.connect(tmp_path / "v2.sqlite")
+    connection.executescript(f"{db.MIGRATIONS[0]}\n{db.MIGRATIONS[1]}\nPRAGMA user_version = 2;")
+    connection.execute("INSERT INTO links (charger_id, peer, at, up, note) VALUES ('cp', 'primary', 9.0, 0, 'n')")
+    connection.commit()
+
+    db.prepare_writer(connection)
+
+    assert connection.execute("SELECT * FROM links").fetchall() == [("cp", "primary", 9.0, 0, "n")]
+    assert scalar(connection, "PRAGMA user_version") == 3
+    indexes = rows(connection, "SELECT name FROM sqlite_master WHERE type = 'index' AND name LIKE 'exchanges_%starts'")
+    assert sorted(indexes) == [("exchanges_charger_starts",), ("exchanges_starts",)]
+    connection.close()
+
+
 def test_upsert_keeps_origin_started_at_and_not_sent(monitor_conn):
     db.write_batch(monitor_conn, WriteBatch(exchanges=[exchange_row()]))
     resumed = exchange_row(
