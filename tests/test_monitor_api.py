@@ -340,7 +340,14 @@ async def test_an_unknown_charge_session_is_404(charge_monitor, session_id):
     assert (reply.status, reply.json()["error"]) == (404, "not_found")
 
 
-@pytest.mark.parametrize("path", ["/api/charge-sessions?before=nonsense", "/api/charge-sessions?tz=Nope/Zone"])
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/api/charge-sessions?before=nonsense",
+        "/api/charge-sessions?before=1.0:99999999999999999999",  # a row id SQLite cannot hold
+        "/api/charge-sessions?tz=Nope/Zone",
+    ],
+)
 async def test_a_bad_charge_session_query_is_400(charge_monitor, path):
     reply = await get(charge_monitor, path)
 

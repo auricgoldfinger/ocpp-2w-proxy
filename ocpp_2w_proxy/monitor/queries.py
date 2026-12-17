@@ -14,6 +14,7 @@ restart or after evicting them from memory.
 from __future__ import annotations
 
 import json
+import math
 import sqlite3
 import time
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
@@ -26,6 +27,7 @@ from .compact_json import dumps_bytes
 from .meter_values import ENERGY, latest_reading, number
 from .projection import DEFAULT_STALE_AFTER, ExchangeProjection
 from .replay import StoredDecision, StoredExchange, StoredFrame, decision_views, frame_views, origin_payload, project
+from .sqlite_integers import SQLITE_INTEGER_RANGE
 
 type Clock = Callable[[], float]
 
@@ -300,11 +302,16 @@ def format_cursor(started_at: float, rowid: int) -> str:
 
 
 def parse_cursor(cursor: str) -> tuple[float, int]:
+    """The time and row id in ``cursor``. Anything SQLite could not compare against a stored row is refused here,
+    so a crafted cursor is a client error rather than a failure inside the query."""
     try:
-        started_at, rowid = cursor.split(":")
-        return float(started_at), int(rowid)
+        text_at, text_rowid = cursor.split(":")
+        started_at, rowid = float(text_at), int(text_rowid)
     except ValueError as exc:
         raise InvalidCursor(f"invalid cursor {cursor!r}") from exc
+    if not math.isfinite(started_at) or rowid not in SQLITE_INTEGER_RANGE:
+        raise InvalidCursor(f"invalid cursor {cursor!r}")
+    return started_at, rowid
 
 
 # --- loading stored exchanges ------------------------------------------------------------

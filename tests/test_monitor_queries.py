@@ -121,7 +121,9 @@ def test_limit_is_clamped(monitor_conn):
     assert len(ids(monitor_conn, limit=0)) == 1
 
 
-@pytest.mark.parametrize("cursor", ["", "abc", "1.0", "x:1", "1.0:2:3"])
+@pytest.mark.parametrize(
+    "cursor", ["", "abc", "1.0", "x:1", "1.0:2:3", "1.0:99999999999999999999", "nan:1", "inf:1", "-inf:1"]
+)
 def test_invalid_cursor(populated, cursor):
     with pytest.raises(InvalidCursor):
         listing(populated, before=cursor)
