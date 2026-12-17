@@ -473,6 +473,7 @@ def test_the_status_filter_separates_running_from_stopped(monitor_conn, put):
     stopped = put(charge_start(T0, wire="a", tx=1))
     put(charge_stop(T0 + 100, "p", tx=1, meter_stop=1_000_100))
     running = put(charge_start(T0 + 3600, wire="b", tx=2, connector=2))
+    put(charge_meter_values(T0 + 3700, "mb", [(iso(T0 + 3700), 1_000_500)], tx=2, connector=2))
 
     def ids_of(status):
         return [s["session_id"] for s in listing(monitor_conn, status=status)["sessions"]]
@@ -482,9 +483,22 @@ def test_the_status_filter_separates_running_from_stopped(monitor_conn, put):
     assert ids_of(None) == [str(running), str(stopped)]
 
 
+def test_the_listing_leaves_out_sessions_that_charged_nothing(monitor_conn, put):
+    empty = put(charge_start(T0, wire="a", tx=1))
+    put(charge_stop(T0 + 100, "p", tx=1, meter_stop=1_000_000))
+    charged = put(charge_start(T0 + 3600, wire="b", tx=2))
+    put(charge_stop(T0 + 3700, "q", tx=2, meter_stop=1_000_100))
+
+    ids = [s["session_id"] for s in listing(monitor_conn)["sessions"]]
+
+    assert ids == [str(charged)]
+    assert str(empty) not in ids
+
+
 def test_the_listing_pages_with_a_cursor(monitor_conn, put):
     for n in range(3):
         put(charge_start(T0 + n * 100, wire=f"s{n}", tx=n + 1))
+        put(charge_stop(T0 + n * 100 + 50, f"p{n}", tx=n + 1, meter_stop=1_000_100))
 
     page = listing(monitor_conn, limit=2)
 

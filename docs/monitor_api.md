@@ -208,7 +208,8 @@ StartTransaction, MeterValues and StopTransaction messages. Nothing extra is sto
 - A session is found through its StartTransaction. A session whose start was purged is not listed.
 
 **Sessions left out.** Starts withheld from every backend, and starts the primary answered with anything but
-`Accepted`, are not sessions. A reply without a status counts as accepted. This filter runs after the page is
+`Accepted`, are not sessions. A reply without a status counts as accepted. The listing also leaves out sessions that charged 0 kWh
+(`energy_wh` 0, after any cut to `since`/`until`); a session whose energy is unknown (`null`) stays. This filter runs after the page is
 read, so a page can hold fewer sessions than `limit` (even none, with a `next`): keep following `next`.
 
 ### `GET /api/charge-sessions`

@@ -74,7 +74,7 @@ def list_charge_sessions(
             window=query.window,
         )
     assembled = (assemble(raw, with_quarters=query.quarters, now=now, window=query.window) for raw in raws)
-    inside = [s for s in assembled if s is not None and _reaches_into(s, query.window, now)]
+    inside = [s for s in assembled if s is not None and s.energy_wh != 0 and _reaches_into(s, query.window, now)]
     sessions = _with_status(inside, query.status)
     return LIST_RENDERERS[query.format](sessions, next_cursor, query)
 
