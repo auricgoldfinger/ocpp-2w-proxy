@@ -228,15 +228,28 @@ Query parameters, all optional; empty values are ignored and an unknown paramete
 | `csv_style` | `rfc` (default) or `eu` |
 | `tz` | an IANA time zone, default `Europe/Brussels`; bad values get 400 |
 
-`since`, `until` and the cursor select on the **receive time** of the StartTransaction, newest first. A start the
+`until` and the cursor select on the **receive time** of the StartTransaction, newest first. A start the
 charger queued while offline lands in the period it arrived in, not the period it was made in.
+
+**Sessions that run past the period.** `since` also lists a session started before it that may still run at
+`since`: on each connector, the last session started in the 31 days before `since`. A session that turns out to be
+over by `since` is left out after the page is read, like an excluded start. A session reaching outside the
+period is cut down to the part inside it and gets `"clipped": true`: `energy_wh`, `covered_from`, `covered_to` and
+the quarters then count only the quarters that overlap the period, and a quarter straddling `since` or `until`
+counts in full. `meter_start_wh`, `meter_stop_wh`, `started_at` and `stopped_at` stay those of the whole session.
+So a three-day session asked for its first two days reports the energy of those two days. Only the MeterValues
+received in the period (plus five minutes either side, and the nearest one beyond each end to interpolate from)
+are read for it.
 
 Returns `{"sessions": [session, …], "next": "<cursor>" | null, "tz": "Europe/Brussels"}`. As CSV, the cursor is
 sent in the `X-Next-Cursor` response header (absent on the last page).
 
 ### `GET /api/charge-sessions/{session_id}`
-One session, always with its quarters. Takes `format`, `csv_style` and `tz`. Gets 404 when the id is unknown or the
-session is left out (see above). `session_id` is the decimal exchange id of the StartTransaction.
+One session, always with its quarters. Takes `format`, `csv_style`, `tz`, `since` and `until`. With `since` or
+`until`, the session is cut down to that period as described above (and is returned even if it lies wholly
+outside it, with no quarters and `energy_wh` 0), so a session too long for one request can be read in parts. Gets
+404 when the id is unknown or the session is left out (see above). `session_id` is the decimal exchange id of the
+StartTransaction.
 
 ### Session and quarter fields
 
@@ -248,7 +261,7 @@ timestamps; if the charger's timestamp cannot be read, the receive time stands i
 {"sessions":[{"session_id":"4611686018427390001","charger_id":"99224881","connector_id":1,"transaction_id":10216,
  "id_tag":"***4F2A","started_at":"2026-12-17T10:07:00Z","stopped_at":"2026-12-17T10:31:30Z","stop_reason":"Local",
  "meter_start_wh":1000000,"meter_stop_wh":1002940,"energy_wh":2940,"energy_kwh":2.94,
- "covered_from":"2026-12-17T10:07:00Z","covered_to":"2026-12-17T10:31:30Z",
+ "covered_from":"2026-12-17T10:07:00Z","covered_to":"2026-12-17T10:31:30Z","clipped":false,
  "in_progress":false,"stop_missing":false,"incomplete":false,"anomaly":false,
  "clock_suspect":false,"zone_assumed":false,"clock_skew_s":0.4,
  "quarters":[
@@ -268,6 +281,7 @@ The detail route returns the session object itself, with `tz` added.
 | `energy_wh` | Integer Wh, authoritative; `energy_kwh` is the same in kWh. `null` when it cannot be known (no start register, a running session listed without quarters, or a negative difference). |
 | `meter_start_wh`, `meter_stop_wh` | The registers of the start and stop; `meter_stop_wh` is `null` while running. |
 | `covered_from`, `covered_to` | The period the energy was spread over. |
+| `clipped` | The session reaches outside the requested `since`/`until`, so `energy_wh`, the covered span and the quarters count only the part inside it. |
 | `quarters` | `null` when not requested; otherwise one entry per quarter the session touched, zero-energy quarters included. |
 | `clock_skew_s` | Median of receive time minus the charger's timestamp; `null` without samples. |
 
@@ -301,7 +315,7 @@ per quarter, so session columns repeat. A session without quarters gets one row 
 
 Columns: `session_id`, `charger_id`, `connector_id`, `transaction_id`, `id_tag`, `session_started_at`,
 `session_stopped_at`, `stop_reason`, `session_energy_wh`, `session_energy_kwh`, `in_progress`, `stop_missing`,
-`incomplete`, `anomaly`, `clock_suspect`, `quarter_start`, `quarter_end`, `local_day`, `local_time`, `covered_from`,
+`incomplete`, `anomaly`, `clock_suspect`, `clipped`, `quarter_start`, `quarter_end`, `local_day`, `local_time`, `covered_from`,
 `covered_to`, `energy_wh`, `energy_kwh`, `quality`, `max_gap_s`.
 
 | `csv_style` | Separator | Decimals | For |
@@ -323,7 +337,7 @@ with a Belgian or Dutch region, but also turns `session_id` into a number; set t
 - 404 `not_found`: an unknown or excluded `session_id`.
 - 503 `query_too_slow`: the SQL ran over the 250 ms read limit. Narrow the filters.
 - 503 `query_too_large`: the period holds more than 5,000 MeterValues frames (a request decodes at most that many, and yields to the relay every 200 while decoding).
-  Use a smaller date range or a lower `limit`. This differs from `query_too_slow`, which is about SQL time and not
+  Use a smaller `since`/`until` period or a lower `limit`; for one long session, read its detail in parts. This differs from `query_too_slow`, which is about SQL time and not
   about volume.
 
 **Known limitation.** A charger whose register restarts at 0 for each session is flagged `anomaly`: every reading

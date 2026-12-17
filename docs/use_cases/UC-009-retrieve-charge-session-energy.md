@@ -102,7 +102,7 @@ A boundary is measured when it coincides with a reading, or the readings either 
 
 ### BR-005: Charger timestamps
 
-Times come from the Charger's own timestamps, not from when the proxy received the messages. A session is flagged `clock_suspect` when the Charger's clock is more than 120 seconds off. The period filter and the cursor use the receive time of the StartTransaction.
+Times come from the Charger's own timestamps, not from when the proxy received the messages. A session is flagged `clock_suspect` when the Charger's clock is more than 120 seconds off. The period filter and the cursor use the receive time of the StartTransaction. A session started before the period that still runs at its start is listed too.
 
 ### BR-006: Retention and anchoring
 
@@ -111,3 +111,7 @@ A Charge Session is found through its StartTransaction. A session whose StartTra
 ### BR-007: Excluded sessions
 
 Only starts the Primary Backend answered with Accepted are Charge Sessions. A reply without a status counts as accepted.
+
+### BR-008: Sessions reaching outside the period
+
+A Charge Session that reaches outside the requested period is reported only for the part inside it and flagged `clipped`: its energy and covered span count only the Quarter-Hours that overlap the period, and a Quarter-Hour straddling a bound counts in full. One long Charge Session can be read in parts by giving its detail a period.
