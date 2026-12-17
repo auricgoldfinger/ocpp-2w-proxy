@@ -1,7 +1,7 @@
 import pytest
 
 from ocpp_2w_proxy.monitor.headline import HEADLINES, headline
-from ocpp_2w_proxy.monitor.meter_values import ENERGY, POWER, latest_reading, number
+from ocpp_2w_proxy.monitor.meter_values import ENERGY, POWER, latest_reading, number, register_value
 
 
 def meter(*sampled, more=()):
@@ -76,5 +76,44 @@ def test_latest_reading_prefers_the_newest_meter_value_and_the_phase_total():
     assert latest_reading(payload, POWER) == 690.0
 
 
-def test_latest_reading_falls_back_to_a_phase_when_no_total_exists():
-    assert latest_reading(meter({"value": "230", "measurand": POWER, "phase": "L1"}), POWER) == 230.0
+def test_latest_reading_sums_the_phases_when_no_total_exists():
+    payload = meter(*({"value": value, "measurand": POWER, "phase": phase} for phase, value in PHASES_230))
+    assert latest_reading(payload, POWER) == 690.0
+
+
+PHASES_230 = (("L1", "230"), ("L2", "231"), ("L3", "229"))
+
+
+def sample(value, **fields):
+    return {"value": str(value), "measurand": POWER, **fields}
+
+
+@pytest.mark.parametrize(
+    ("sampled", "measurand", "expected"),
+    [
+        pytest.param([sample(v, phase=p) for p, v in PHASES_230], POWER, 690.0, id="power on 3 phases"),
+        pytest.param(
+            [{"value": "1.5", "unit": "kWh", "phase": p} for p in ("L1", "L2", "L3")],
+            ENERGY,
+            4500.0,
+            id="kWh on 3 phases",
+        ),
+        pytest.param(
+            [sample(1000), *(sample(v, phase=p) for p, v in PHASES_230)], POWER, 1000.0, id="total beats phases"
+        ),
+        pytest.param([sample(100, phase="L1"), sample(200, phase="L2")], POWER, 300.0, id="only some phases"),
+        pytest.param([sample(n, phase=f"L{n}-N") for n in (1, 2, 3)], POWER, 6.0, id="phase-to-neutral fallback"),
+        pytest.param([sample(5, phase="L1"), sample(99, phase="N")], POWER, 5.0, id="neutral ignored"),
+        pytest.param([sample(5, phase="L1-L2")], POWER, None, id="line-to-line ignored"),
+        pytest.param([sample(7, location="EV")], POWER, None, id="EV only"),
+        pytest.param([sample(7, location="Inlet")], POWER, 7.0, id="inlet without outlet"),
+        pytest.param([sample(7, location="Inlet"), sample(9, location="Outlet")], POWER, 9.0, id="outlet beats inlet"),
+        pytest.param([sample(8), sample(7, location="Inlet")], POWER, 8.0, id="missing location is outlet"),
+        pytest.param([sample(5, format="SignedData"), sample(3, format="Raw")], POWER, 3.0, id="signed skipped"),
+        pytest.param([sample(5, unit="furlong")], POWER, None, id="unknown unit skipped"),
+        pytest.param([sample(0), sample(4, phase="L1")], POWER, 0.0, id="zero total is still a total"),
+        pytest.param("x", POWER, None, id="not a list"),
+    ],
+)
+def test_register_value(sampled, measurand, expected):
+    assert register_value(sampled, measurand) == expected
