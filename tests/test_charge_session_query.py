@@ -208,6 +208,14 @@ def test_readings_without_transaction_id_inside_the_window_are_used(monitor_conn
     assert energies(assembled(monitor_conn, start)) == [1097, 583]
 
 
+def test_readings_with_a_non_integer_transaction_id_are_used_like_those_without_one(monitor_conn, put):
+    start = put(charge_start(T0))
+    put(charge_meter_values(T0 + 420, "m1", [(iso(T0 + 420), 1_001_000)], tx="10216"))
+    put(charge_stop(T0 + 840, "p", meter_stop=1_001_680))
+
+    assert energies(assembled(monitor_conn, start)) == [1097, 583]
+
+
 # --- missing meterStart --------------------------------------------------------------------
 
 

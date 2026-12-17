@@ -61,7 +61,7 @@ class _Request:
 
 @dataclass(frozen=True, slots=True)
 class _MeterValuesCall:
-    transaction_id: object
+    transaction_id: int | None  # as stored: an integer transactionId, else None
     readings: list[Reading]
     skew: float | None
 
@@ -161,7 +161,7 @@ def _meter_value_calls(raw: RawSession) -> list[_MeterValuesCall]:
             continue
         entries = payload.get("meterValue")
         calls.append(
-            _MeterValuesCall(payload.get("transactionId"), energy_readings(entries), _entries_skew(frame.at, entries))
+            _MeterValuesCall(exchange.transaction_id, energy_readings(entries), _entries_skew(frame.at, entries))
         )
     return calls
 
