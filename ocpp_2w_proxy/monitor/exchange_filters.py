@@ -6,19 +6,16 @@ An empty value means the filter is not set, so a form that submits blank fields 
 from __future__ import annotations
 
 import math
-import re
 from collections.abc import Callable, Mapping
 from typing import Any
 
 from ..minihttp import HttpError
 from ..reasons import Outcome
 from .queries import ExchangeQuery
+from .sqlite_integers import INTEGER, SQLITE_INTEGER_RANGE
 
 OUTCOMES = frozenset(outcome.value for outcome in Outcome)
 PROBLEM_FLAGS = {"1": True, "0": False}
-# What SQLite stores in an INTEGER column; a larger number would fail inside the query.
-INTEGER = re.compile(r"-?[0-9]{1,19}")
-SQLITE_INTEGER_RANGE = range(-(2**63), 2**63)
 
 
 def parse_exchange_query(parameters: Mapping[str, str]) -> ExchangeQuery:

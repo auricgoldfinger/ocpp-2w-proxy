@@ -15,7 +15,7 @@ from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from ...minihttp import HttpError
-from ..exchange_filters import INTEGER, SQLITE_INTEGER_RANGE
+from ..sqlite_integers import INTEGER, SQLITE_INTEGER_RANGE
 from .charge_session_query import (
     DEFAULT_TZ,
     DETAIL_RENDERERS,
