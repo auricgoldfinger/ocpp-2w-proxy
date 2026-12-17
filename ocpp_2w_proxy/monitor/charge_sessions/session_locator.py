@@ -11,6 +11,8 @@ window, because chargers and primaries reuse transaction ids.
 ``since`` selects the sessions that may still run at ``since``: those started from then on, plus the last one
 started before it on each connector (within ``MAX_SESSION_SECONDS``). For a session reaching outside the period,
 only the MeterValues received in the period are loaded, plus the nearest one on each side to interpolate from.
+A session without a Stop that is listed without readings loads only its first and last MeterValues: enough for its
+energy so far, however long the car stays plugged in.
 """
 
 from __future__ import annotations
@@ -48,7 +50,7 @@ _ANCHOR_FILTERS: tuple[tuple[str, str, Callable[[Any], tuple[Any, ...]]], ...] =
 )
 
 _NEXT_START = (
-    f"SELECT started_at FROM exchanges WHERE {_ANCHORED} AND charger_id = ? AND connector_id IS ?"
+    f"SELECT started_at, transaction_id FROM exchanges WHERE {_ANCHORED} AND charger_id = ? AND connector_id IS ?"
     " AND (started_at, id) > (?, ?) ORDER BY started_at, id LIMIT 1"
 )
 # The unary + keeps the planner on the exchanges_transaction index.
@@ -71,6 +73,10 @@ _METER_VALUE_BEFORE = (
 )
 _METER_VALUE_AFTER = (
     _METER_VALUES_FROM.format(range="> ? AND e.started_at <= ?") + " ORDER BY e.started_at, e.id LIMIT 1"
+)
+_METER_VALUE_FIRST = _METER_VALUES_FROM.format(range="BETWEEN ? AND ?") + " ORDER BY e.started_at, e.id LIMIT 1"
+_METER_VALUE_LAST = (
+    _METER_VALUES_FROM.format(range="BETWEEN ? AND ?") + " ORDER BY e.started_at DESC, e.id DESC LIMIT 1"
 )
 _GAP = "SELECT 1 FROM monitor_gaps WHERE charger_id = ? AND from_at <= ? AND to_at >= ? LIMIT 1"
 
@@ -205,8 +211,9 @@ def load_sessions(
 ) -> list[RawSession]:
     """The raw rows of each anchor's session.
 
-    MeterValues are loaded when ``with_readings``, when the session is running, or when it may reach outside
-    ``window``; then only those that can carry readings inside ``window``.
+    MeterValues are loaded when ``with_readings``, or when the session may reach outside ``window``; then only
+    those that can carry readings inside ``window``. A session without a Stop otherwise gets only its first and
+    last MeterValues.
     """
     if not anchors:
         return []
@@ -218,8 +225,10 @@ def load_sessions(
         low, high = _window(item, now)
         reported = window.receive_range(low, high)
         readings = None
-        if with_readings or item.stop is None or window.crosses(low, _receive_end(item, high)):
+        if with_readings or window.crosses(low, _receive_end(item, high)):
             readings = _meter_values(conn, item, (low, high), reported, budget)
+        elif item.stop is None:
+            readings = _meter_value_ends(conn, item, (low, high), budget)
         sessions.append(
             RawSession(
                 item.anchor,
@@ -238,8 +247,9 @@ def _locate(conn: sqlite3.Connection, anchors: Sequence[Anchor]) -> list[_Locate
     located = []
     for anchor in anchors:
         start = starts[anchor.rowid]
-        next_start_at = _next_start_at(conn, anchor, connector_id=start[5])
-        located.append(_Located(anchor, start, _stop_row(conn, anchor, next_start_at), next_start_at))
+        next_start = _next_start(conn, anchor, connector_id=start[5])
+        next_start_at = None if next_start is None else next_start[0]
+        located.append(_Located(anchor, start, _stop_row(conn, anchor, next_start), next_start_at))
     return located
 
 
@@ -249,14 +259,22 @@ def _exchange_rows(conn: sqlite3.Connection, rowids: Sequence[int]) -> dict[int,
     return {row[0]: row for row in rows}
 
 
-def _next_start_at(conn: sqlite3.Connection, anchor: Anchor, *, connector_id: int | None) -> float | None:
-    row = conn.execute(_NEXT_START, (anchor.charger_id, connector_id, anchor.started_at, anchor.rowid)).fetchone()
-    return None if row is None else row[0]
+def _next_start(
+    conn: sqlite3.Connection, anchor: Anchor, *, connector_id: int | None
+) -> tuple[float, int | None] | None:
+    """When the next session on the same connector started, and its transaction id."""
+    return conn.execute(_NEXT_START, (anchor.charger_id, connector_id, anchor.started_at, anchor.rowid)).fetchone()
 
 
-def _stop_row(conn: sqlite3.Connection, anchor: Anchor, next_start_at: float | None) -> tuple | None:
-    horizon = anchor.started_at + MAX_SESSION_SECONDS
-    upper = horizon if next_start_at is None else next_start_at + RECEIVE_SLACK_SECONDS
+def _stop_row(conn: sqlite3.Connection, anchor: Anchor, next_start: tuple[float, int | None] | None) -> tuple | None:
+    """The session's Stop: received before the next session started, or a little after when that one has another
+    transaction id. With the same id, a Stop after the next Start is the next session's own."""
+    if next_start is None:
+        upper = anchor.started_at + MAX_SESSION_SECONDS
+    else:
+        next_start_at, next_transaction_id = next_start
+        same_id = next_transaction_id == anchor.transaction_id
+        upper = next_start_at if same_id else next_start_at + RECEIVE_SLACK_SECONDS
     return conn.execute(_STOP, (anchor.transaction_id, anchor.charger_id, anchor.started_at, upper)).fetchone()
 
 
@@ -320,6 +338,29 @@ def _meter_values(
         rows += conn.execute(_METER_VALUE_AFTER, (charger, reported_high, high, *match)).fetchall()
     budget.spend(len(rows))
     return _meter_exchanges(rows)
+
+
+def _meter_value_ends(
+    conn: sqlite3.Connection, item: _Located, session: tuple[float, float], budget: _FrameBudget
+) -> tuple[RawExchange, ...]:
+    """The session's first and last MeterValues, and its last one naming the transaction: its energy so far without
+    loading every reading in between. That last one bounds the readings without a transaction id after a missing
+    Stop."""
+    transaction_id, connector_id = item.anchor.transaction_id, item.start[5]
+    charger = item.anchor.charger_id
+    lookups = (
+        (_METER_VALUE_FIRST, connector_id),
+        (_METER_VALUE_LAST, connector_id),
+        (_METER_VALUE_LAST, None),  # connector_id = NULL matches nothing: only rows naming the transaction
+    )
+    rows = [
+        row
+        for sql, connector in lookups
+        for row in conn.execute(sql, (charger, *session, transaction_id, connector)).fetchall()
+    ]
+    unique = sorted(set(rows), key=lambda row: (row[3], row[0], row[8]))
+    budget.spend(len(unique))
+    return _meter_exchanges(unique)
 
 
 def _meter_exchanges(rows: Sequence[tuple]) -> tuple[RawExchange, ...]:

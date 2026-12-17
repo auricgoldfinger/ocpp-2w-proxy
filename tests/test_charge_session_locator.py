@@ -219,6 +219,67 @@ def test_a_later_start_on_the_same_connector_ends_the_running_window(monitor_con
     assert [mv.started_at - T0 for mv in session.meter_values] == [60.0]
 
 
+def test_a_running_session_listed_without_readings_loads_only_its_first_and_last_meter_values(monitor_conn, put):
+    start = put(charge_start(T0))
+    for n in range(6):
+        put(charge_meter_values(T0 + 60 * (n + 1), f"m{n}", [(iso(T0 + 60 * (n + 1)), n)]))
+
+    session = one_session(monitor_conn, start, with_readings=False, max_meter_frames=2)
+
+    assert [mv.started_at - T0 for mv in session.meter_values] == [60.0, 360.0]
+
+
+def test_a_missing_stop_listed_without_readings_also_loads_its_last_meter_values_naming_the_transaction(
+    monitor_conn, put
+):
+    first = put(charge_start(T0, wire="a"))
+    for n in range(4):
+        put(charge_meter_values(T0 + 60 * (n + 1), f"m{n}", [(iso(T0 + 60 * (n + 1)), n)]))
+    put(charge_meter_values(T0 + 600, "loose", [(iso(T0 + 600), 9)], tx=None))
+    put(charge_start(T0 + 1000, wire="b", tx=2))
+
+    session = one_session(monitor_conn, first, with_readings=False, max_meter_frames=3)
+
+    assert [mv.started_at - T0 for mv in session.meter_values] == [60.0, 240.0, 600.0]
+
+
+def test_a_running_session_with_a_single_meter_values_loads_it_once(monitor_conn, put):
+    start = put(charge_start(T0))
+    put(charge_meter_values(T0 + 60, "m", [(iso(T0 + 60), 1)]))
+
+    session = one_session(monitor_conn, start, with_readings=False, max_meter_frames=1)
+
+    assert [mv.started_at - T0 for mv in session.meter_values] == [60.0]
+
+
+def test_a_running_session_with_readings_asked_for_still_loads_them_all(monitor_conn, put):
+    start = put(charge_start(T0))
+    for n in range(4):
+        put(charge_meter_values(T0 + 60 * (n + 1), f"m{n}", [(iso(T0 + 60 * (n + 1)), n)]))
+
+    assert len(one_session(monitor_conn, start, with_readings=True).meter_values) == 4
+
+
+# --- reused transaction ids --------------------------------------------------------------
+
+
+def test_a_missing_stop_is_not_taken_from_a_quick_next_session_with_the_same_transaction_id(monitor_conn, put):
+    first = put(charge_start(T0, wire="a", tx=1))
+    second = put(charge_start(T0 + 1000, wire="b", tx=1))
+    put(charge_stop(T0 + 1120, "p", tx=1, meter_stop=10))
+
+    assert one_session(monitor_conn, first).stop is None
+    assert one_session(monitor_conn, second).stop.started_at == T0 + 1120
+
+
+def test_a_stop_received_just_after_a_next_session_with_another_transaction_id_is_kept(monitor_conn, put):
+    first = put(charge_start(T0, wire="a", tx=1))
+    put(charge_start(T0 + 1000, wire="b", tx=2))
+    put(charge_stop(T0 + 1060, "p", tx=1, meter_stop=10))
+
+    assert one_session(monitor_conn, first).stop.started_at == T0 + 1060
+
+
 # --- gaps and budget ---------------------------------------------------------------------
 
 
