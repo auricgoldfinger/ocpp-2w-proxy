@@ -495,6 +495,35 @@ def test_the_listing_leaves_out_sessions_that_charged_nothing(monitor_conn, put)
     assert str(empty) not in ids
 
 
+def put_idle_then_charging(put):
+    """Start 10:07; the register stays at 1,000,000 Wh until 10:30, then rises to 1,000,700 Wh by the 10:44 stop."""
+    start = put(charge_start(T0))
+    idle = [T0 + 420, T0 + 540, T0 + 1320, T0 + 1380]  # 10:14, 10:16, 10:29, 10:30
+    for n, at in enumerate(idle):
+        put(charge_meter_values(at, f"m{n}", [(iso(at), 1_000_000)]))
+    put(charge_meter_values(T0 + 1980, "m9", [(iso(T0 + 1980), 1_000_500)]))  # 10:40
+    put(charge_stop(T0 + 2220, "p", meter_stop=1_000_700))
+    return start
+
+
+def test_the_listing_leaves_out_quarters_that_used_no_energy(monitor_conn, put):
+    put_idle_then_charging(put)
+
+    (session,) = listing(monitor_conn, quarters=True)["sessions"]
+
+    assert [q["start"] for q in session["quarters"]] == ["2026-12-17T10:30:00Z"]
+    assert [q["energy_wh"] for q in session["quarters"]] == [700]
+    assert session["energy_wh"] == 700
+
+
+def test_the_detail_leaves_out_quarters_that_used_no_energy(monitor_conn, put):
+    start = put_idle_then_charging(put)
+
+    body = detail(monitor_conn, start)
+
+    assert [q["energy_wh"] for q in body["quarters"]] == [700]
+
+
 def test_the_listing_pages_with_a_cursor(monitor_conn, put):
     for n in range(3):
         put(charge_start(T0 + n * 100, wire=f"s{n}", tx=n + 1))

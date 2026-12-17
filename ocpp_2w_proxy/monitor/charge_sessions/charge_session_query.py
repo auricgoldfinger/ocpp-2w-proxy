@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
@@ -75,7 +76,7 @@ def list_charge_sessions(
         )
     assembled = (assemble(raw, with_quarters=query.quarters, now=now, window=query.window) for raw in raws)
     inside = [s for s in assembled if s is not None and s.energy_wh != 0 and _reaches_into(s, query.window, now)]
-    sessions = _with_status(inside, query.status)
+    sessions = [_charged_quarters(s) for s in _with_status(inside, query.status)]
     return LIST_RENDERERS[query.format](sessions, next_cursor, query)
 
 
@@ -93,7 +94,7 @@ def charge_session_detail(
             return None
         (raw,) = _load(conn, [anchor], with_readings=True, now=now, window=query.window)
     session = assemble(raw, with_quarters=True, now=now, window=query.window)
-    return None if session is None else DETAIL_RENDERERS[query.format](session, query)
+    return None if session is None else DETAIL_RENDERERS[query.format](_charged_quarters(session), query)
 
 
 def _late_starts(conn: Connection, filter: SessionFilter) -> list[Anchor]:
@@ -123,6 +124,13 @@ def _reaches_into(session: ChargeSession, window: Window, now: float) -> bool:
     else:  # its Stop is missing: it ran at least until its last reading
         end = session.covered_to if session.covered_to is not None else session.started_at
     return end > window.since
+
+
+def _charged_quarters(session: ChargeSession) -> ChargeSession:
+    """The session without its quarters that used no energy; its totals still count the whole allocation."""
+    if session.quarters is None:
+        return session
+    return dataclasses.replace(session, quarters=tuple(q for q in session.quarters if q.energy_wh != 0))
 
 
 def _with_status(sessions: Sequence[ChargeSession], status: str | None) -> list[ChargeSession]:

@@ -286,7 +286,7 @@ The detail route returns the session object itself, with `tz` added.
 | `meter_start_wh`, `meter_stop_wh` | The registers of the start and stop; `meter_stop_wh` is `null` while running. |
 | `covered_from`, `covered_to` | The period the energy was spread over. |
 | `clipped` | The session reaches outside the requested `since`/`until`, so `energy_wh`, the covered span and the quarters count only the part inside it. |
-| `quarters` | `null` when not requested; otherwise one entry per quarter the session touched, zero-energy quarters included. |
+| `quarters` | `null` when not requested; otherwise one entry per quarter the session touched in which it used energy; quarters with `energy_wh` 0 are left out. |
 | `clock_skew_s` | Median of receive time minus the charger's timestamp; `null` without samples. |
 
 Quarter fields: `start`/`end` are UTC instants; `local_day` and `local_start` are the labels in `tz`;
