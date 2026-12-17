@@ -223,7 +223,7 @@ This is the worked example used throughout the tests:
 
 1. **GIL contention while decoding.** Bounded by the frame budget and measured in T9, with a yield fallback.
 2. **Short pages** after the Accepted and status filters. This is documented; clients follow `next`.
-3. **`since`/`until` use the receive time.** A start that the charger queued while offline lands in the period it arrived in.
+3. **`since`/`until` use the receive time.** A start that the charger queued while offline lands in the period it arrived in. Mitigated: the first page of a listing with `until` also lists the starts received in the 31 days after it whose charger time lies before it, cut down to the period, so no energy falls between two periods.
 4. **Offline queues inflate the measured skew.** The median tolerates a minority of such samples.
 5. **Migration v3** builds two indexes once at startup, before any charger connects.
 6. **T1 changes energy figures.** New headlines and the energy in `/api/sessions` change for chargers that only report per phase. Stored headlines do not change.

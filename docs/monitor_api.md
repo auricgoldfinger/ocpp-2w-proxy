@@ -229,7 +229,10 @@ Query parameters, all optional; empty values are ignored and an unknown paramete
 | `tz` | an IANA time zone, default `Europe/Brussels`; bad values get 400 |
 
 `until` and the cursor select on the **receive time** of the StartTransaction, newest first. A start the
-charger queued while offline lands in the period it arrived in, not the period it was made in.
+charger queued while offline is listed in the period it arrived in, and also in the period it was made in: on the
+first page of a listing with `until`, the starts received in the 31 days after `until` whose charger time lies
+before it come first, cut down to the period like any session reaching past `until`. So the first page can hold
+more than `limit` sessions, and a session split over two periods counts each part once.
 
 **Sessions that run past the period.** `since` also lists a session started before it that may still run at
 `since`: on each connector, the last session started in the 31 days before `since`. A session that turns out to be
