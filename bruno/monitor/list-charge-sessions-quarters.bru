@@ -1,0 +1,21 @@
+meta {
+  name: List charge sessions with quarters
+  type: http
+  seq: 2
+}
+
+get {
+  url: {{monitorUrl}}/api/charge-sessions?quarters=1
+  body: none
+  auth: none
+}
+
+assert {
+  res.status: eq 200
+}
+
+docs {
+  Lists the newest charge sessions with the energy of each clock quarter-hour.
+  Add `&charger=`, `&connector=`, `&since=` or `&until=` to narrow it; a 503 query_too_large means narrow the period.
+  Read-only.
+}

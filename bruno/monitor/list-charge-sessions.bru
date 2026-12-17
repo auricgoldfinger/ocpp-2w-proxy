@@ -1,0 +1,20 @@
+meta {
+  name: List charge sessions
+  type: http
+  seq: 1
+}
+
+get {
+  url: {{monitorUrl}}/api/charge-sessions
+  body: none
+  auth: none
+}
+
+assert {
+  res.status: eq 200
+}
+
+docs {
+  Lists the newest charge sessions without quarters (limit 50). Follow `next` with `?before=` for older ones.
+  Needs `[monitor] enabled = true`. Read-only.
+}

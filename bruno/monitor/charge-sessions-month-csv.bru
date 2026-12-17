@@ -1,0 +1,21 @@
+meta {
+  name: Charge sessions of a month as CSV
+  type: http
+  seq: 3
+}
+
+get {
+  url: {{monitorUrl}}/api/charge-sessions?since=2026-12-01&until=2027-01-01&format=csv&csv_style=eu&limit=200
+  body: none
+  auth: none
+}
+
+assert {
+  res.status: eq 200
+}
+
+docs {
+  One CSV row per quarter-hour, with `;` separators and decimal commas for Excel (Belgian or Dutch settings).
+  The next page's cursor is in the X-Next-Cursor response header; pass it as `&before=`. Edit the dates first.
+  Read-only.
+}

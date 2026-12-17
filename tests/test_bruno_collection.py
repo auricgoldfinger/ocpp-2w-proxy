@@ -32,3 +32,24 @@ def test_body_is_valid_json_matching_filename(path: Path) -> None:
     assert body["action"] == path.stem.split("-")[0]
     assert isinstance(body["payload"], dict)
     assert body["timeout"] == 30
+
+
+BRUNO_DIR = COMMANDS_DIR.parent
+MONITOR_REQUESTS = sorted((BRUNO_DIR / "monitor").glob("*.bru"))
+GET_URL = re.compile(r"^get \{\n\s+url: (\S+)$", re.MULTILINE)
+
+
+def test_there_are_monitor_requests() -> None:
+    assert MONITOR_REQUESTS
+
+
+@pytest.mark.parametrize("path", MONITOR_REQUESTS, ids=lambda p: p.stem)
+def test_monitor_request_gets_charge_sessions(path: Path) -> None:
+    match = GET_URL.search(path.read_text())
+    assert match, f"{path.name} has no get block"
+    assert match[1].startswith("{{monitorUrl}}/api/charge-sessions")
+
+
+@pytest.mark.parametrize("environment", sorted((BRUNO_DIR / "environments").glob("*.bru")), ids=lambda p: p.stem)
+def test_environment_defines_monitor_url(environment: Path) -> None:
+    assert re.search(r"^\s+monitorUrl: http\S+$", environment.read_text(), re.MULTILINE)

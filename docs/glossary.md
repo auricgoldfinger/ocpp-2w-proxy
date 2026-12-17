@@ -31,3 +31,7 @@
 | Flow Event        | An append-only fact the proxy records for the Monitor: a frame received or sent, a Decision, or a connection going up or down. | Log line             |
 | Decision          | The proxy's reason for ending a Leg the way it did, such as answering a Command itself or queueing a message during an outage; one of a closed list of reasons. | Verdict              |
 | Monitor Gap       | A period in which the Monitor lost Flow Events because it could not keep up; messages were relayed normally during it, and the Exchanges open in it are marked incomplete. | Outage               |
+| Charge Session   | One Transaction as the Monitor reports it: from an accepted StartTransaction to its StopTransaction, identified by the exchange id of the StartTransaction. Sessions the Primary Backend rejected or the proxy withheld are not Charge Sessions. | Transaction |
+| Quarter-Hour     | A clock-aligned period of 15 minutes (:00, :15, :30, :45, counted from 00:00 UTC) used to attribute the energy of a Charge Session, as dynamic and capacity tariffs do. | Slot, Interval |
+| Quarter Energy   | The whole Wh a Charge Session used in one Quarter-Hour, interpolated between meter readings and rounded so that the quarters add up exactly to the session's energy. It is `measured` or `estimated`. | Quarter consumption |
+| Energy Register  | The charger's cumulative Energy.Active.Import.Register in Wh; a Charge Session's energy is the difference between its readings. | Meter, Counter |

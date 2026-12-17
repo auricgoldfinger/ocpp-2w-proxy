@@ -239,7 +239,7 @@ and closes, and the client re-fetches.
 
 | Table | Columns / content | Indexes |
 |---|---|---|
-| `exchanges` | rowid, exchange_id INTEGER UNIQUE (upsert: an existing row keeps `origin`, `started_at` and `not_sent`), charger_id, origin, action, started_at, last_at, outcome, problem, incomplete, transaction_id, connector_id, id_tag (masked), not_sent (JSON list), headline | (charger_id, started_at DESC), (transaction_id), partial (started_at) WHERE problem |
+| `exchanges` | rowid, exchange_id INTEGER UNIQUE (upsert: an existing row keeps `origin`, `started_at` and `not_sent`), charger_id, origin, action, started_at, last_at, outcome, problem, incomplete, transaction_id, connector_id, id_tag (masked), not_sent (JSON list), headline | (charger_id, started_at DESC), (transaction_id), partial (started_at) WHERE problem; partial `exchanges_starts` (started_at) and `exchanges_charger_starts` (charger_id, started_at) WHERE action = 'StartTransaction' (migration v3, for the charge-session listing) |
 | `frames` | exchange_rowid, at, peer, dir, msg_type, wire_id, payload BLOB (zlib of redacted JSON; NULL when equal to the origin's) | exchange_rowid |
 | `decisions` | exchange_rowid, at, peer, reason, detail JSON | |
 | `links` | charger_id, peer, at, up | |
@@ -278,6 +278,8 @@ Monitor API rules:
 | `/api/exchanges` | Filters: charger, action, outcome, peer, problem, tx, q, exclude. Keyset paging on (started_at, rowid). `limit` defaults to 200 and is clamped to 200. |
 | `/api/exchanges/{id}` | one exchange with its legs, frames and decisions |
 | `/api/sessions/{tx}` | a server-side aggregate for the session header: energy, duration, counts and problems |
+| `/api/charge-sessions` | Past charge sessions with energy per clock quarter-hour, JSON or CSV; computed on read. Filters: charger, connector, since, until, status, quarters, format, csv_style, tz. Keyset paging on the StartTransaction's (started_at, rowid). See [charge-session-quarters](charge-session-quarters/README.md) and `monitor_api.md`. |
+| `/api/charge-sessions/{session_id}` | one charge session with its quarters; the id is the StartTransaction's exchange id |
 | `/api/links` | Live snapshot taken **directly from the channels**, not from `link_changed` events, which can be dropped: peer state, `queued_count`, drops per charger and the time of the last drop, `fanout.failures`, `writer.dropped_batches` |
 | `/api/config` | peers and forward_actions, for lane headers |
 | `/api/events` | the SSE stream |
