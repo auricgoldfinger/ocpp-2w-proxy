@@ -165,7 +165,7 @@ P99_MARGIN_SECONDS = 0.001
 
 
 @asynccontextmanager
-async def relayed_charger(primary_url: str, state_dir, monitor: bool) -> AsyncIterator[FakeCharger]:
+async def relayed_proxy(primary_url: str, state_dir, monitor: bool) -> AsyncIterator[tuple[ProxyServer, FakeCharger]]:
     raw = make_raw_config(primary_url, None, state_dir, **({"monitor": {}} if monitor else {}))
     proxy = ProxyServer(parse(raw, {}))
     server = await proxy.start()
@@ -175,11 +175,17 @@ async def relayed_charger(primary_url: str, state_dir, monitor: bool) -> AsyncIt
         charger = await FakeCharger.connect(url, CHARGER_ID)
         for _ in range(WARM_UP):
             await charger.call("Heartbeat", {})
-        yield charger
+        yield proxy, charger
     finally:
         if charger is not None:
             await charger.close()
         await proxy.close()
+
+
+@asynccontextmanager
+async def relayed_charger(primary_url: str, state_dir, monitor: bool) -> AsyncIterator[FakeCharger]:
+    async with relayed_proxy(primary_url, state_dir, monitor) as (_, charger):
+        yield charger
 
 
 async def back_to_back(charger: FakeCharger, count: int) -> list[float]:
