@@ -21,6 +21,8 @@ READING_EVERY_S = 15
 SESSION_SPACING_S = 4 * 3600
 WH_PER_READING = 60
 DECODE_SECONDS_AT_MOST = 0.5
+FULL_PAGE_SESSIONS = 200  # the largest page
+FULL_PAGE_READINGS = MAX_METER_FRAMES // FULL_PAGE_SESSIONS - 1  # just under the frame budget
 
 
 def three_phase(register_wh: int) -> list[dict]:
@@ -78,16 +80,15 @@ def test_a_lowered_frame_budget_refuses_the_same_read(realistic_store, monkeypat
 
 @pytest.mark.perf
 def test_decoding_a_full_frame_budget_takes_at_most_half_a_second_of_cpu(monitor_conn):
-    """200 sessions of 49 readings is just under MAX_METER_FRAMES.
+    """The largest page at just under MAX_METER_FRAMES.
 
     Measured: 0.36-0.45 s of thread time (SQL, decode, allocation and JSON), up to 0.65 s on a loaded machine.
     """
-    store_sessions(monitor_conn, sessions=200, readings=49)
-    assert MAX_METER_FRAMES >= 200 * 49
+    store_sessions(monitor_conn, FULL_PAGE_SESSIONS, FULL_PAGE_READINGS)
 
     started = time.thread_time()
-    list_with_quarters(monitor_conn, sessions=200)
+    list_with_quarters(monitor_conn, sessions=FULL_PAGE_SESSIONS)
     elapsed = time.thread_time() - started
 
-    print(f"decoded {200 * 49} frames in {elapsed:.3f} s of thread time")
+    print(f"decoded {FULL_PAGE_SESSIONS * FULL_PAGE_READINGS} frames in {elapsed:.3f} s of thread time")
     assert elapsed <= DECODE_SECONDS_AT_MOST

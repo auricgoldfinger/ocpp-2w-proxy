@@ -13,14 +13,16 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import sqlite3
 import statistics
 import time
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, closing
 
 import pytest
 from conftest import CHARGER_ID, make_raw_config
 from fakes import FakeCharger, eventually, http_exchange, with_transaction
+from test_charge_session_perf import FULL_PAGE_READINGS, FULL_PAGE_SESSIONS, store_sessions
 
 from ocpp_2w_proxy.config import parse
 from ocpp_2w_proxy.monitor import db
@@ -220,3 +222,53 @@ async def test_the_monitor_adds_at_most_a_millisecond_to_the_relay_p99(primary, 
     report = f"p99 off {p99(off) * 1e3:.3f} ms, on {p99(on) * 1e3:.3f} ms"
     print(report)
     assert p99(on) <= p99(off) + P99_MARGIN_SECONDS, report
+
+
+HEAVY_LISTING = "/api/charge-sessions?quarters=1&limit=200"
+
+
+async def listings_back_to_back(port: int) -> None:
+    while True:
+        reply = await http_exchange(port, "GET", HEAVY_LISTING)
+        assert reply.status == 200, reply.body
+
+
+async def back_to_back_during_listings(charger: FakeCharger, port: int, count: int) -> list[float]:
+    requests = asyncio.create_task(listings_back_to_back(port))
+    durations = await back_to_back(charger, count)
+    requests.cancel()
+    (outcome,) = await asyncio.gather(requests, return_exceptions=True)
+    assert isinstance(outcome, asyncio.CancelledError), f"the listings stopped early: {outcome!r}"
+    return durations
+
+
+@pytest.mark.perf
+async def test_heavy_charge_session_reads_add_at_most_a_millisecond_to_the_relay_p99(primary, tmp_path, caplog):
+    """Monitor on in both runs; in alternating blocks one of them is asked for the largest listing non-stop.
+
+    The order within a block alternates too, so neither side always runs first after the pause.
+    """
+    caplog.set_level(logging.WARNING)
+    for state_dir in (tmp_path / "idle", tmp_path / "busy"):
+        state_dir.mkdir()
+        with closing(sqlite3.connect(state_dir / "monitor.sqlite")) as conn:
+            db.prepare_writer(conn)
+            store_sessions(conn, FULL_PAGE_SESSIONS, FULL_PAGE_READINGS)
+    idle: list[float] = []
+    busy: list[float] = []
+    block = ROUND_TRIPS // BLOCKS
+    async with (
+        relayed_proxy(primary.url, tmp_path / "idle", monitor=True) as (_, quiet),
+        relayed_proxy(primary.url, tmp_path / "busy", monitor=True) as (loaded_proxy, loaded),
+    ):
+        for number in range(BLOCKS):
+            if number % 2 == 0:
+                idle += await back_to_back(quiet, block)
+            busy += await back_to_back_during_listings(loaded, loaded_proxy.monitor_port, block)
+            if number % 2 == 1:
+                idle += await back_to_back(quiet, block)
+            await asyncio.sleep(DRAIN_SECONDS)
+
+    report = f"p99 idle {p99(idle) * 1e3:.3f} ms, with heavy listings {p99(busy) * 1e3:.3f} ms"
+    print(report)
+    assert p99(busy) <= p99(idle) + P99_MARGIN_SECONDS, report
