@@ -11,8 +11,16 @@ from zoneinfo import ZoneInfo
 from .. import queries
 from . import csv_export, json_view, session_locator
 from .rendered import Rendered
-from .session_assembly import ChargeSession, assemble
-from .session_locator import Anchor, RawSession, SessionFilter, find_anchor, find_anchors, load_sessions
+from .session_assembly import ChargeSession, assemble, charger_started_at
+from .session_locator import (
+    Anchor,
+    RawSession,
+    SessionFilter,
+    find_anchor,
+    find_anchors,
+    find_late_starts,
+    load_sessions,
+)
 from .session_window import UNBOUNDED, Window
 
 DEFAULT_TZ = "Europe/Brussels"
@@ -58,7 +66,13 @@ def list_charge_sessions(
 ) -> Rendered:
     with queries.read_transaction(conn, clock):
         anchors, next_cursor = find_anchors(conn, query.filter)
-        raws = _load(conn, anchors, with_readings=query.quarters, now=now, window=query.window)
+        raws = _load(
+            conn,
+            [*_late_starts(conn, query.filter), *anchors],
+            with_readings=query.quarters,
+            now=now,
+            window=query.window,
+        )
     assembled = (assemble(raw, with_quarters=query.quarters, now=now, window=query.window) for raw in raws)
     inside = [s for s in assembled if s is not None and _reaches_into(s, query.window, now)]
     sessions = _with_status(inside, query.status)
@@ -80,6 +94,22 @@ def charge_session_detail(
         (raw,) = _load(conn, [anchor], with_readings=True, now=now, window=query.window)
     session = assemble(raw, with_quarters=True, now=now, window=query.window)
     return None if session is None else DETAIL_RENDERERS[query.format](session, query)
+
+
+def _late_starts(conn: Connection, filter: SessionFilter) -> list[Anchor]:
+    """On the first page, the starts received after ``until`` that the charger made before it: it was offline and
+    queued them. Received later than the whole page, they come first.
+
+    Their Start payloads are decoded inside the read transaction, one small payload each, to keep the others out
+    of the page before their readings are read.
+    """
+    if filter.until is None or filter.before is not None:
+        return []
+    return [
+        anchor
+        for anchor, start in find_late_starts(conn, filter, filter.until)
+        if charger_started_at(start) < filter.until
+    ]
 
 
 def _reaches_into(session: ChargeSession, window: Window, now: float) -> bool:

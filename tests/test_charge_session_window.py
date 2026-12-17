@@ -166,3 +166,35 @@ def test_a_session_received_after_until_is_cut_with_its_queued_readings(monitor_
 
     assert [q["energy_wh"] for q in before["quarters"]] == [1000, 1000]
     assert (before["energy_wh"], after["energy_wh"]) == (2000, 2000)
+
+
+def test_a_session_queued_over_the_period_end_is_split_between_both_periods(monitor_conn, put):
+    put_session_queued_over_midnight(put)
+    now = DAY + 86400
+
+    (before,) = listing(monitor_conn, now=now, quarters=True, since=DAY - 86400, until=DAY)
+    (after,) = listing(monitor_conn, now=now, quarters=True, since=DAY, until=DAY + 86400)
+
+    assert [q["start"] for q in before["quarters"]] == [iso_utc(DAY - 1800), iso_utc(DAY - 900)]
+    assert (before["energy_wh"], after["energy_wh"]) == (2000, 2000)
+    assert before["clipped"] and after["clipped"]
+
+
+def test_a_session_received_and_started_after_until_is_not_listed(monitor_conn, put):
+    put_hourly_session(put, DAY + HOUR, 2)
+
+    assert listing(monitor_conn, now=DAY + 86400, until=DAY) == []
+
+
+def test_a_late_start_is_listed_on_the_first_page_only(monitor_conn, put):
+    put_session_queued_over_midnight(put)
+    put_hourly_session(put, DAY - 6 * HOUR, 1, tx=2, wire="a")
+    put_hourly_session(put, DAY - 4 * HOUR, 1, tx=3, wire="b")
+    query = ChargeSessionQuery(filter=SessionFilter(until=DAY, limit=1))
+
+    first = json.loads(list_charge_sessions(monitor_conn, query, now=DAY + 86400).body)
+    second_query = ChargeSessionQuery(filter=SessionFilter(until=DAY, limit=1, before=first["next"]))
+    second = json.loads(list_charge_sessions(monitor_conn, second_query, now=DAY + 86400).body)
+
+    assert [s["transaction_id"] for s in first["sessions"]] == [7, 3]
+    assert [s["transaction_id"] for s in second["sessions"]] == [2]

@@ -13,6 +13,7 @@ from ocpp_2w_proxy.monitor.charge_sessions.session_locator import (
     anchor_query,
     find_anchor,
     find_anchors,
+    late_start_query,
     load_sessions,
 )
 from ocpp_2w_proxy.monitor.gaps import Gap
@@ -351,6 +352,14 @@ def test_the_since_filter_keeps_to_the_start_indexes(monitor_conn):
     steps = plan(monitor_conn, sql, params)
     assert "SEARCH exchanges USING INDEX exchanges_starts" in steps
     assert "SEARCH n USING INDEX exchanges_charger_starts" in steps  # the later start on the connector
+
+
+def test_the_late_start_query_uses_the_partial_start_indexes(monitor_conn):
+    sql, params = late_start_query(SessionFilter(charger="cp"), T0)
+    assert "exchanges_charger_starts" in plan(monitor_conn, sql, params)
+
+    sql, params = late_start_query(SessionFilter(), T0)
+    assert "exchanges_starts" in plan(monitor_conn, sql, params)
 
 
 def test_the_stop_lookup_uses_the_transaction_index(monitor_conn):

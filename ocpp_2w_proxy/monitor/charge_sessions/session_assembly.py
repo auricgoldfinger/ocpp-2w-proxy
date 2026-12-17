@@ -133,6 +133,11 @@ def assemble(raw: RawSession, *, with_quarters: bool, now: float, window: Window
     )
 
 
+def charger_started_at(start: RawExchange) -> float:
+    """When the session started by the charger's clock, as ``ChargeSession.started_at`` reports it."""
+    return _request(start).at
+
+
 # --- decoding ----------------------------------------------------------------------------
 
 

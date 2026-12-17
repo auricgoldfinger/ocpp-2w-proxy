@@ -9,8 +9,10 @@ answered) is not a session. The Stop and the MeterValues are matched on charger,
 window, because chargers and primaries reuse transaction ids.
 
 ``since`` selects the sessions that may still run at ``since``: those started from then on, plus the last one
-started before it on each connector (within ``MAX_SESSION_SECONDS``). For a session reaching outside the period,
-only the MeterValues received in the period are loaded, plus the nearest one on each side to interpolate from.
+started before it on each connector (within ``MAX_SESSION_SECONDS``). ``until`` selects on receive time too, so
+``find_late_starts`` offers the starts received after it, which a charger that was offline may have made before it.
+For a session reaching outside the period, only the MeterValues received in the period are loaded, plus the nearest
+one on each side to interpolate from.
 A session without a Stop that is listed without readings loads only its first and last MeterValues: enough for its
 energy so far, however long the car stays plugged in.
 """
@@ -42,9 +44,13 @@ _STILL_RUNNING_AT_SINCE = (
     " AND n.connector_id IS exchanges.connector_id AND (n.started_at, n.id) > (exchanges.started_at, exchanges.id)"
     " AND n.started_at < ?)"
 )
-_ANCHOR_FILTERS: tuple[tuple[str, str, Callable[[Any], tuple[Any, ...]]], ...] = (
+type _Filters = tuple[tuple[str, str, Callable[[Any], tuple[Any, ...]]], ...]
+_SCOPE_FILTERS: _Filters = (
     ("charger", "charger_id = ?", lambda value: (value,)),
     ("connector", "connector_id = ?", lambda value: (value,)),
+)
+_ANCHOR_FILTERS: _Filters = (
+    *_SCOPE_FILTERS,
     ("since", _STILL_RUNNING_AT_SINCE, lambda since: (since - MAX_SESSION_SECONDS, since)),
     ("until", "started_at < ?", lambda value: (value,)),
 )
@@ -138,13 +144,7 @@ class RawSession:
 
 def anchor_query(filter: SessionFilter) -> tuple[str, list[Any]]:
     """The keyset page of anchors, newest first, asking for one row more than ``filter.limit``."""
-    clauses = [_ANCHORED]
-    params: list[Any] = []
-    for name, clause, values in _ANCHOR_FILTERS:
-        value = getattr(filter, name)
-        if value is not None:
-            clauses.append(clause)
-            params.extend(values(value))
+    clauses, params = _filtered(filter, _ANCHOR_FILTERS)
     if filter.before is not None:
         clauses.append("(started_at, id) < (?, ?)")
         params.extend(parse_cursor(filter.before))
@@ -162,6 +162,38 @@ def find_anchors(conn: sqlite3.Connection, filter: SessionFilter) -> tuple[list[
     page = anchors[: filter.limit]
     next_cursor = format_cursor(page[-1].started_at, page[-1].rowid) if len(anchors) > filter.limit else None
     return page, next_cursor
+
+
+def late_start_query(filter: SessionFilter, until: float) -> tuple[str, list[Any]]:
+    """The anchors received in the longest session after ``until``, newest first, on the filter's chargers."""
+    clauses, params = _filtered(filter, _SCOPE_FILTERS)
+    sql = (
+        f"SELECT {_ANCHOR_COLUMNS} FROM exchanges WHERE {' AND '.join(clauses)} AND started_at >= ? AND started_at < ?"
+        " ORDER BY started_at DESC, id DESC"
+    )
+    return sql, [*params, until, until + MAX_SESSION_SECONDS]
+
+
+def find_late_starts(conn: sqlite3.Connection, filter: SessionFilter, until: float) -> list[tuple[Anchor, RawExchange]]:
+    """The candidates of ``late_start_query``, each with its Start exchange to read the charger's start time from."""
+    sql, params = late_start_query(filter, until)
+    anchors = [Anchor(*row) for row in conn.execute(sql, params).fetchall()]
+    if not anchors:
+        return []
+    starts = _exchange_rows(conn, [anchor.rowid for anchor in anchors])
+    frames = _charger_frames(conn, list(starts))
+    return [(anchor, _exchange(starts[anchor.rowid], frames)) for anchor in anchors]
+
+
+def _filtered(filter: SessionFilter, filters: _Filters) -> tuple[list[str], list[Any]]:
+    clauses = [_ANCHORED]
+    params: list[Any] = []
+    for name, clause, values in filters:
+        value = getattr(filter, name)
+        if value is not None:
+            clauses.append(clause)
+            params.extend(values(value))
+    return clauses, params
 
 
 def find_anchor(conn: sqlite3.Connection, exchange_id: int) -> Anchor | None:
