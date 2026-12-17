@@ -19,10 +19,21 @@ from urllib.parse import urlsplit
 
 from ..config import Config
 from ..minihttp import JSON_HEADERS, Content, EventStream, HttpError, Reply, Request
+from .charge_sessions.charge_session_query import charge_session_detail, list_charge_sessions
+from .charge_sessions.query_params import parse_charge_session_detail_query, parse_charge_session_query
+from .charge_sessions.rendered import Rendered
 from .compact_json import dumps_bytes
 from .exchange_filters import SQLITE_INTEGER_RANGE, parse_exchange_query
 from .live_hub import LiveHub, TooManySubscribers
-from .queries import InvalidCursor, ReadTimeLimit, exchange_detail, links_report, list_exchanges, session_summary
+from .queries import (
+    InvalidCursor,
+    ReadTimeLimit,
+    ReadTooLarge,
+    exchange_detail,
+    links_report,
+    list_exchanges,
+    session_summary,
+)
 from .sqlite_worker import SqliteWorker
 
 type Clock = Callable[[], float]
@@ -63,6 +74,9 @@ class MonitorApi:
             if match := pattern.fullmatch(request.path):
                 try:
                     return await handler(self, request, match)
+                except ReadTooLarge:
+                    logger.warning("monitor read %s %s was over the frame budget", request.path, sorted(request.query))
+                    raise HttpError(503, "query_too_large", "too many meter values; narrow the filters") from None
                 except ReadTimeLimit:
                     # Parameter names only: a search value can be an RFID id_tag.
                     logger.warning("monitor read %s %s hit the time limit", request.path, sorted(request.query))
@@ -93,6 +107,20 @@ class MonitorApi:
         transaction_id = _stored_integer(match["tx"], "session")
         return _json(_found(await self._reader.run(session_summary, transaction_id), "session"))
 
+    async def _charge_sessions(self, request: Request, match: re.Match[str]) -> Content:
+        query = parse_charge_session_query(request.query)
+        try:
+            rendered = await self._reader.run(partial(list_charge_sessions, now=self._clock()), query)
+        except InvalidCursor:
+            raise HttpError(400, "bad_request", "before is not a cursor from next") from None
+        return _rendered(rendered)
+
+    async def _charge_session(self, request: Request, match: re.Match[str]) -> Content:
+        session_id = _stored_integer(match["session_id"], "charge session")
+        query = parse_charge_session_detail_query(request.query)
+        rendered = await self._reader.run(partial(charge_session_detail, now=self._clock()), session_id, query)
+        return _rendered(_found(rendered, "charge session"))
+
     async def _links(self, request: Request, match: re.Match[str]) -> Content:
         snapshot = self._live_snapshot()
         since = self._clock() - LINK_HISTORY_SECONDS
@@ -112,6 +140,8 @@ ROUTES: tuple[tuple[re.Pattern[str], Route], ...] = (
     (re.compile(r"/api/exchanges"), MonitorApi._exchanges),
     (re.compile(r"/api/exchanges/(?P<exchange_id>[0-9]{1,19})"), MonitorApi._exchange),
     (re.compile(r"/api/sessions/(?P<tx>-?[0-9]{1,19})"), MonitorApi._session),
+    (re.compile(r"/api/charge-sessions"), MonitorApi._charge_sessions),
+    (re.compile(r"/api/charge-sessions/(?P<session_id>[0-9]{1,19})"), MonitorApi._charge_session),
     (re.compile(r"/api/links"), MonitorApi._links),
     (re.compile(r"/api/events"), MonitorApi._events),
 )
@@ -150,7 +180,7 @@ def _stored_integer(text: str, kind: str) -> int:
     return number
 
 
-def _found(body: bytes | None, kind: str) -> bytes:
+def _found[Body: (bytes, Rendered)](body: Body | None, kind: str) -> Body:
     if body is None:
         raise HttpError(404, "not_found", f"no such {kind}")
     return body
@@ -158,3 +188,7 @@ def _found(body: bytes | None, kind: str) -> bytes:
 
 def _json(body: bytes) -> Content:
     return Content(200, body, "application/json", JSON_HEADERS)
+
+
+def _rendered(rendered: Rendered) -> Content:
+    return Content(200, rendered.body, rendered.content_type, JSON_HEADERS + rendered.headers)
