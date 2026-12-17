@@ -36,6 +36,7 @@ The proxy is vendor-neutral and supports Chargers and Backends using the protoco
 | FR-026 | Follow Messages Live               | As a Proxy Administrator, I want new Exchanges to appear in the Monitor as they happen, with the option to pause, so that I can watch a Charger while I test it. | Medium | Open |
 | FR-027 | Keep Monitor History               | As a Proxy Administrator, I want Exchanges kept for 90 days (default, configurable) in a SQLite file across proxy restarts and searchable by Charger, action, outcome, Transaction and card so that I can investigate a problem after it happened. | Medium | Open |
 | FR-028 | Read-Only LAN Monitor              | As a Proxy Administrator, I want the Monitor optional, disabled by default, read-only, reachable on the LAN when I choose its listen address, and showing only masked data so that I can open it from any device at home without exposing cards or credentials. | High | Open |
+| FR-029 | Report Charge Session Energy per Quarter | As a Proxy Administrator, I want past charge sessions listed with the energy they used in each clock quarter-hour, as JSON or CSV, so that I can check bills and capacity-tariff peaks. | High | Open |
 
 ## Non-Functional Requirements
 
@@ -57,6 +58,8 @@ The proxy is vendor-neutral and supports Chargers and Backends using the protoco
 | NFR-014 | Monitor Retention        | Monitor history older than the retention period (default 90 days, configurable) must be purged at least hourly, in chunks that never stall relaying; there is no size cap, and the database file size must level off once the retention period is reached. | Maintainability | Medium | Open |
 | NFR-015 | Monitor Accessibility    | 0 states in the Monitor may be shown by colour alone: every outcome, link state and message kind also has an icon or line style and a word. Colours are colour-blind safe (Okabe-Ito) in light and dark themes, and reduced-motion preferences are respected. | Usability | Medium | Open |
 | NFR-016 | Monitor Relay Latency    | The Monitor must add no measurable relay latency: at most about 1 µs per recording hook on the relay path, no event-loop callback from Monitor code longer than 5 ms, and a relay p99 at most 1 ms above the Monitor-off p99. When the Monitor cannot keep up it drops events and records a Monitor Gap; it never delays relaying. | Performance | High | Open |
+| NFR-017 | Charge Session Read Bounds | A charge session read must run its SQL within the 250 ms read limit and decode at most 10,000 MeterValues per request; beyond either bound the response is 503. It adds no relay latency (NFR-016). | Performance | High | Open |
+| NFR-018 | Quarter Energy Accuracy | The energy of a quarter-hour is a whole number of Wh, and for a stopped session the quarters add up exactly to meterStop − meterStart. | Accuracy | High | Open |
 
 ## Constraints
 
