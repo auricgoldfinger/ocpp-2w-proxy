@@ -17,6 +17,7 @@ from .charger_time import parse_charger_time
 from .energy_register import Reading, energy_readings
 from .quarter_allocation import Allocation, MeterPoint, QuarterEnergy, allocate
 from .session_locator import RawExchange, RawFrame, RawSession
+from .session_window import UNBOUNDED, Window, clip
 
 MAX_CLOCK_SKEW_SECONDS = 120.0
 DECODE_SLICE = 200  # payloads decoded between two yields of the GIL to the relay
@@ -46,6 +47,7 @@ class ChargeSession:
     zone_assumed: bool
     clock_skew_s: float | None
     quarters: tuple[QuarterEnergy, ...] | None
+    clipped: bool = False  # cut down to the requested period: energy and covered span count only that part
 
 
 @dataclass(frozen=True, slots=True)
@@ -66,8 +68,11 @@ class _MeterValuesCall:
     skew: float | None
 
 
-def assemble(raw: RawSession, *, with_quarters: bool, now: float) -> ChargeSession | None:
-    """The session, or None when it is excluded (its Start was not answered with Accepted)."""
+def assemble(raw: RawSession, *, with_quarters: bool, now: float, window: Window = UNBOUNDED) -> ChargeSession | None:
+    """The session, or None when it is excluded (its Start was not answered with Accepted).
+
+    With readings loaded, a session reaching outside ``window`` keeps only its quarters inside it.
+    """
     if not _accepted(raw.start):
         return None
     start = _request(raw.start)
@@ -86,6 +91,9 @@ def assemble(raw: RawSession, *, with_quarters: bool, now: float) -> ChargeSessi
         meter_start, readings, anomaly = readings[0].wh, readings[1:], True
     meter_stop = None if stop is None else number(stop.payload.get("meterStop"))
     allocation = _allocation(raw, start, stop, meter_start, meter_stop, readings)
+    clipped = False
+    if raw.meter_values is not None:
+        allocation, clipped = clip(allocation, window)
     skew = _clock_skew([start, stop, *calls])
     return ChargeSession(
         session_id=str(raw.anchor.exchange_id),
@@ -109,6 +117,7 @@ def assemble(raw: RawSession, *, with_quarters: bool, now: float) -> ChargeSessi
         zone_assumed=zone_assumed,
         clock_skew_s=skew,
         quarters=allocation.quarters if with_quarters and raw.meter_values is not None else None,
+        clipped=clipped,
     )
 
 

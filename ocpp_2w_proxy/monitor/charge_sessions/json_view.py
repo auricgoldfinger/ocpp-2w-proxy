@@ -48,6 +48,7 @@ def _session(session: ChargeSession, tz: ZoneInfo) -> dict[str, Any]:
         "energy_kwh": _kwh(session.energy_wh),
         "covered_from": _instant(session.covered_from),
         "covered_to": _instant(session.covered_to),
+        "clipped": session.clipped,
         "in_progress": session.in_progress,
         "stop_missing": session.stop_missing,
         "incomplete": session.incomplete,

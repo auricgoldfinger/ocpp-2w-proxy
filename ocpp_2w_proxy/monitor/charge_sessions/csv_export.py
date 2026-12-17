@@ -22,7 +22,7 @@ CONTENT_TYPE = "text/csv; charset=utf-8"
 COLUMNS = (
     "session_id", "charger_id", "connector_id", "transaction_id", "id_tag",
     "session_started_at", "session_stopped_at", "stop_reason", "session_energy_wh", "session_energy_kwh",
-    "in_progress", "stop_missing", "incomplete", "anomaly", "clock_suspect",
+    "in_progress", "stop_missing", "incomplete", "anomaly", "clock_suspect", "clipped",
     "quarter_start", "quarter_end", "local_day", "local_time", "covered_from", "covered_to",
     "energy_wh", "energy_kwh", "quality", "max_gap_s",
 )  # fmt: skip
@@ -87,7 +87,7 @@ def _session_cells(s: ChargeSession) -> list[Cell]:
     return [
         s.session_id, s.charger_id, s.connector_id, s.transaction_id, s.id_tag,
         _instant(s.started_at), _instant(s.stopped_at), s.stop_reason, s.energy_wh, _kwh(s.energy_wh),
-        s.in_progress, s.stop_missing, s.incomplete, s.anomaly, s.clock_suspect,
+        s.in_progress, s.stop_missing, s.incomplete, s.anomaly, s.clock_suspect, s.clipped,
     ]  # fmt: skip
 
 

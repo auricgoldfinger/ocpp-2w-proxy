@@ -303,8 +303,8 @@ async def test_a_read_past_the_time_limit_is_503_and_logged_without_query_values
 
 LISTED_KEYS = {
     "session_id", "charger_id", "connector_id", "transaction_id", "id_tag", "started_at", "stopped_at", "stop_reason",
-    "meter_start_wh", "meter_stop_wh", "energy_wh", "energy_kwh", "covered_from", "covered_to", "in_progress",
-    "stop_missing", "incomplete", "anomaly", "clock_suspect", "zone_assumed", "clock_skew_s", "quarters",
+    "meter_start_wh", "meter_stop_wh", "energy_wh", "energy_kwh", "covered_from", "covered_to", "clipped",
+    "in_progress", "stop_missing", "incomplete", "anomaly", "clock_suspect", "zone_assumed", "clock_skew_s", "quarters",
 }  # fmt: skip
 
 
@@ -373,7 +373,7 @@ async def test_a_csv_listing_is_an_attachment_with_a_row_per_quarter(charge_moni
     lines = reply.body.decode().splitlines()
     assert lines[0].startswith("session_id;charger_id;")
     cells = [line.split(";") for line in lines[1:]]
-    assert [row[22] for row in cells if row[0] == SESSION_ID] == ["0,960", "1,800", "0,180"]
+    assert [row[23] for row in cells if row[0] == SESSION_ID] == ["0,960", "1,800", "0,180"]
 
 
 async def test_a_csv_page_names_its_next_cursor_in_a_header(tmp_path, serve_http):

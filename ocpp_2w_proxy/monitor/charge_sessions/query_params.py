@@ -24,6 +24,7 @@ from .charge_session_query import (
     ChargeSessionQuery,
 )
 from .session_locator import SessionFilter
+from .session_window import Window
 
 MAX_LIMIT = 200
 STATUSES = frozenset({"running", "stopped"})
@@ -43,16 +44,28 @@ def parse_charge_session_query(params: Mapping[str, str]) -> ChargeSessionQuery:
     }
     fields = _parse(params, parsers)
     selection = SessionFilter(**{name: fields.pop(name) for name in FILTER_FIELDS if name in fields})
-    if selection.since is not None and selection.until is not None and selection.since >= selection.until:
-        raise _bad("since must be before until")
+    _check_order(selection.since, selection.until)
     fields["quarters"] = fields.get("quarters", False) or fields.get("format") == "csv"
     return ChargeSessionQuery(filter=selection, tz=zone, **fields)
 
 
 def parse_charge_session_detail_query(params: Mapping[str, str]) -> ChargeSessionDetailQuery:
     zone = _zone(params)
-    fields = _parse(params, {**_DETAIL_PARSERS, "format": _choice(DETAIL_RENDERERS)})
-    return ChargeSessionDetailQuery(tz=zone, **fields)
+    parsers = {
+        **_DETAIL_PARSERS,
+        "format": _choice(DETAIL_RENDERERS),
+        "since": partial(_instant, zone=zone),
+        "until": partial(_instant, zone=zone),
+    }
+    fields = _parse(params, parsers)
+    window = Window(fields.pop("since", None), fields.pop("until", None))
+    _check_order(window.since, window.until)
+    return ChargeSessionDetailQuery(tz=zone, window=window, **fields)
+
+
+def _check_order(since: float | None, until: float | None) -> None:
+    if since is not None and until is not None and since >= until:
+        raise _bad("since must be before until")
 
 
 def _parse(params: Mapping[str, str], parsers: Mapping[str, Callable[[str, str], Any]]) -> dict[str, Any]:

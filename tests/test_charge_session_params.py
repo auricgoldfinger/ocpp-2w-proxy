@@ -11,6 +11,7 @@ from ocpp_2w_proxy.monitor.charge_sessions.query_params import (
     parse_charge_session_detail_query,
     parse_charge_session_query,
 )
+from ocpp_2w_proxy.monitor.charge_sessions.session_window import Window
 
 BRUSSELS = ZoneInfo("Europe/Brussels")
 
@@ -101,10 +102,21 @@ def test_csv_implies_quarters(monkeypatch):
     assert parse_charge_session_query({"format": "csv"}).quarters is True
 
 
-def test_the_detail_takes_only_format_csv_style_and_tz():
-    query = parse_charge_session_detail_query({"format": "json", "csv_style": "eu", "tz": "UTC"})
+def test_the_detail_takes_only_format_csv_style_tz_since_and_until():
+    query = parse_charge_session_detail_query(
+        {"format": "json", "csv_style": "eu", "tz": "UTC", "since": "2026-12-17T10", "until": "2026-12-17T11"}
+    )
 
     assert (query.format, query.csv_style, query.tz) == ("json", "eu", ZoneInfo("UTC"))
-    for params in ({"limit": "5"}, {"format": "xml"}, {"tz": "Nope/Zone"}):
+    assert (query.window.since, query.window.until) == (1797501600.0, 1797505200.0)
+    assert parse_charge_session_detail_query({}).window == Window()
+    bad = (
+        {"limit": "5"},
+        {"format": "xml"},
+        {"tz": "Nope/Zone"},
+        {"since": "2026-12-17"},
+        {"since": "2026-12-17T11", "until": "2026-12-17T10"},
+    )
+    for params in bad:
         with pytest.raises(HttpError):
             parse_charge_session_detail_query(params)

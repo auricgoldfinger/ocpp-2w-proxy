@@ -76,7 +76,9 @@ class MonitorApi:
                     return await handler(self, request, match)
                 except ReadTooLarge:
                     logger.warning("monitor read %s %s was over the frame budget", request.path, sorted(request.query))
-                    raise HttpError(503, "query_too_large", "too many meter values; narrow the filters") from None
+                    raise HttpError(
+                        503, "query_too_large", "too many meter values; narrow the period with since and until"
+                    ) from None
                 except ReadTimeLimit:
                     # Parameter names only: a search value can be an RFID id_tag.
                     logger.warning("monitor read %s %s hit the time limit", request.path, sorted(request.query))

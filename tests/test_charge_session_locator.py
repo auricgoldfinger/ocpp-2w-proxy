@@ -7,6 +7,7 @@ from monitor_events import charge_meter_values, charge_start, charge_stop, iso, 
 from ocpp_2w_proxy.monitor import db
 from ocpp_2w_proxy.monitor.charge_sessions.session_locator import (
     _STOP,
+    MAX_SESSION_SECONDS,
     RECEIVE_SLACK_SECONDS,
     SessionFilter,
     anchor_query,
@@ -79,12 +80,29 @@ def test_anchors_come_back_newest_first(monitor_conn, three_starts):
     [
         ({"charger": "cp"}, [200.0, 100.0]),
         ({"connector": 2}, [200.0]),
-        ({"since": T0 + 200}, [300.0, 200.0]),
+        ({"since": T0 + 200}, [300.0, 200.0, 100.0]),  # 100 is the last start on its connector before since
+        ({"since": T0 + 250}, [300.0, 200.0, 100.0]),
         ({"until": T0 + 200}, [100.0]),
     ],
 )
 def test_anchor_filters(monitor_conn, three_starts, filters, expected):
     assert started_ats(monitor_conn, **filters) == expected
+
+
+def test_since_carries_over_only_the_last_start_before_it_on_each_connector(monitor_conn, put):
+    put(charge_start(T0 + 100, wire="a", tx=1))
+    put(charge_start(T0 + 200, wire="b", tx=2))
+    put(charge_start(T0 + 300, wire="c", tx=3))
+    put(charge_start(T0 - MAX_SESSION_SECONDS, wire="d", tx=4, connector=2))
+
+    assert started_ats(monitor_conn, since=T0 + 250) == [300.0, 200.0]
+
+
+def test_since_carries_over_a_start_at_most_the_longest_session_before_it(monitor_conn, put):
+    put(charge_start(T0, wire="a", tx=1))
+
+    assert started_ats(monitor_conn, since=T0 + MAX_SESSION_SECONDS) == [0.0]
+    assert started_ats(monitor_conn, since=T0 + MAX_SESSION_SECONDS + 1) == []
 
 
 @pytest.mark.parametrize("limit", [1, 2, 3])
@@ -253,6 +271,13 @@ def test_the_anchor_query_uses_the_partial_start_indexes(monitor_conn):
 
     sql, params = anchor_query(SessionFilter())
     assert "exchanges_starts" in plan(monitor_conn, sql, params)
+
+
+def test_the_since_filter_keeps_to_the_start_indexes(monitor_conn):
+    sql, params = anchor_query(SessionFilter(since=T0))
+    steps = plan(monitor_conn, sql, params)
+    assert "SEARCH exchanges USING INDEX exchanges_starts" in steps
+    assert "SEARCH n USING INDEX exchanges_charger_starts" in steps  # the later start on the connector
 
 
 def test_the_stop_lookup_uses_the_transaction_index(monitor_conn):

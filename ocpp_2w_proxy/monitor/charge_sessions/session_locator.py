@@ -7,19 +7,23 @@ the read time limit.
 A session is found only through its StartTransaction. A Start without a transaction id (withheld, or never
 answered) is not a session. The Stop and the MeterValues are matched on charger, transaction id and receive-time
 window, because chargers and primaries reuse transaction ids.
+
+``since`` selects the sessions that may still run at ``since``: those started from then on, plus the last one
+started before it on each connector (within ``MAX_SESSION_SECONDS``). For a session reaching outside the period,
+only the MeterValues received in the period are loaded, plus the nearest one on each side to interpolate from.
 """
 
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from itertools import groupby
 from typing import Any
 
 from ..queries import ReadTooLarge, format_cursor, parse_cursor
+from .session_window import RECEIVE_SLACK_SECONDS, UNBOUNDED, Window
 
-RECEIVE_SLACK_SECONDS = 300.0  # a message the charger queued may be received a little after its session ended
 MAX_SESSION_SECONDS = 31 * 86400
 MAX_METER_FRAMES = 5_000
 
@@ -28,11 +32,19 @@ _ANCHOR_COLUMNS = "id, exchange_id, charger_id, started_at, transaction_id"
 # Written as action = '...', not IN (...): the planner ignores the partial start indexes for IN.
 _ANCHORED = "action = 'StartTransaction' AND transaction_id IS NOT NULL"
 
-_ANCHOR_FILTERS: tuple[tuple[str, str], ...] = (
-    ("charger", "charger_id = ?"),
-    ("connector", "connector_id = ?"),
-    ("since", "started_at >= ?"),
-    ("until", "started_at < ?"),
+# Started at most MAX_SESSION_SECONDS before since, and no later session on its connector started before since.
+# A session started from since on passes the NOT EXISTS trivially, as any later start is after since too.
+_STILL_RUNNING_AT_SINCE = (
+    "started_at >= ? AND NOT EXISTS (SELECT 1 FROM exchanges n WHERE n.action = 'StartTransaction'"
+    " AND n.transaction_id IS NOT NULL AND n.charger_id = exchanges.charger_id"
+    " AND n.connector_id IS exchanges.connector_id AND (n.started_at, n.id) > (exchanges.started_at, exchanges.id)"
+    " AND n.started_at < ?)"
+)
+_ANCHOR_FILTERS: tuple[tuple[str, str, Callable[[Any], tuple[Any, ...]]], ...] = (
+    ("charger", "charger_id = ?", lambda value: (value,)),
+    ("connector", "connector_id = ?", lambda value: (value,)),
+    ("since", _STILL_RUNNING_AT_SINCE, lambda since: (since - MAX_SESSION_SECONDS, since)),
+    ("until", "started_at < ?", lambda value: (value,)),
 )
 
 _NEXT_START = (
@@ -45,14 +57,20 @@ _STOP = (
     " WHERE transaction_id = ? AND +charger_id = ? AND action = 'StopTransaction'"
     " AND +started_at >= ? AND +started_at < ? ORDER BY started_at, id LIMIT 1"
 )
-_METER_VALUES = (
+_METER_VALUES_FROM = (
     "SELECT e.id, e.exchange_id, e.charger_id, e.started_at, e.transaction_id, e.connector_id, e.id_tag,"
     " e.incomplete, f.at, f.dir, f.msg_type, f.payload"
     " FROM exchanges e JOIN frames f ON f.exchange_rowid = e.id"
-    " WHERE e.charger_id = ? AND e.action = 'MeterValues' AND e.started_at BETWEEN ? AND ?"
+    " WHERE e.charger_id = ? AND e.action = 'MeterValues' AND e.started_at {range}"
     " AND (e.transaction_id = ? OR (e.transaction_id IS NULL AND e.connector_id = ?))"
     " AND f.peer = 'charger' AND f.dir = 'in' AND f.msg_type = 'call'"
-    " ORDER BY e.started_at, e.id LIMIT ?"
+)
+_METER_VALUES = _METER_VALUES_FROM.format(range="BETWEEN ? AND ?") + " ORDER BY e.started_at, e.id LIMIT ?"
+_METER_VALUE_BEFORE = (
+    _METER_VALUES_FROM.format(range=">= ? AND e.started_at < ?") + " ORDER BY e.started_at DESC, e.id DESC LIMIT 1"
+)
+_METER_VALUE_AFTER = (
+    _METER_VALUES_FROM.format(range="> ? AND e.started_at <= ?") + " ORDER BY e.started_at, e.id LIMIT 1"
 )
 _GAP = "SELECT 1 FROM monitor_gaps WHERE charger_id = ? AND from_at <= ? AND to_at >= ? LIMIT 1"
 
@@ -116,11 +134,11 @@ def anchor_query(filter: SessionFilter) -> tuple[str, list[Any]]:
     """The keyset page of anchors, newest first, asking for one row more than ``filter.limit``."""
     clauses = [_ANCHORED]
     params: list[Any] = []
-    for name, clause in _ANCHOR_FILTERS:
+    for name, clause, values in _ANCHOR_FILTERS:
         value = getattr(filter, name)
         if value is not None:
             clauses.append(clause)
-            params.append(value)
+            params.extend(values(value))
     if filter.before is not None:
         clauses.append("(started_at, id) < (?, ?)")
         params.extend(parse_cursor(filter.before))
@@ -173,7 +191,7 @@ class _FrameBudget:
     def spend(self, frames: int) -> None:
         self._left -= frames
         if self._left < 0:
-            raise ReadTooLarge("too many meter values; narrow the filters")
+            raise ReadTooLarge("too many meter values; narrow the period with since and until")
 
 
 def load_sessions(
@@ -183,8 +201,13 @@ def load_sessions(
     with_readings: bool,
     now: float,
     max_meter_frames: int = MAX_METER_FRAMES,
+    window: Window = UNBOUNDED,
 ) -> list[RawSession]:
-    """The raw rows of each anchor's session; MeterValues only when ``with_readings`` or the session is running."""
+    """The raw rows of each anchor's session.
+
+    MeterValues are loaded when ``with_readings``, when the session is running, or when it may reach outside
+    ``window``; then only those that can carry readings inside ``window``.
+    """
     if not anchors:
         return []
     located = _locate(conn, anchors)
@@ -193,9 +216,10 @@ def load_sessions(
     sessions = []
     for item in located:
         low, high = _window(item, now)
+        reported = window.receive_range(low, high)
         readings = None
-        if with_readings or item.stop is None:
-            readings = _meter_values(conn, item, low, high, budget)
+        if with_readings or item.stop is None or window.crosses(low, _receive_end(item, high)):
+            readings = _meter_values(conn, item, (low, high), reported, budget)
         sessions.append(
             RawSession(
                 item.anchor,
@@ -203,7 +227,7 @@ def load_sessions(
                 None if item.stop is None else _exchange(item.stop, frames),
                 readings,
                 item.next_start_at,
-                _gap_overlaps(conn, item.anchor.charger_id, low, high),
+                _gap_overlaps(conn, item.anchor.charger_id, *reported),
             )
         )
     return sessions
@@ -244,6 +268,11 @@ def _window(item: _Located, now: float) -> tuple[float, float]:
     return low, min(item.next_start_at or now, low + MAX_SESSION_SECONDS)
 
 
+def _receive_end(item: _Located, high: float) -> float:
+    """When the session's Stop was received, else the end of its window."""
+    return high if item.stop is None else item.stop[3]
+
+
 def _exchange_rowids(item: _Located) -> list[int]:
     return [item.start[0]] if item.stop is None else [item.start[0], item.stop[0]]
 
@@ -271,13 +300,24 @@ def _exchange(row: tuple, frames: dict[int, tuple[RawFrame, ...]]) -> RawExchang
 
 
 def _meter_values(
-    conn: sqlite3.Connection, item: _Located, low: float, high: float, budget: _FrameBudget
+    conn: sqlite3.Connection,
+    item: _Located,
+    session: tuple[float, float],
+    reported: tuple[float, float],
+    budget: _FrameBudget,
 ) -> tuple[RawExchange, ...]:
-    """The session's MeterValues: the charger's calls naming its transaction, or none on its connector."""
-    anchor = item.anchor
-    rows = conn.execute(
-        _METER_VALUES, (anchor.charger_id, low, high, anchor.transaction_id, item.start[5], budget.query_limit)
-    ).fetchall()
+    """The session's MeterValues received in ``reported``, plus the nearest one on each side within ``session``.
+
+    A MeterValues is the session's when the charger's call names its transaction, or names none on its connector.
+    """
+    match = (item.anchor.transaction_id, item.start[5])
+    charger = item.anchor.charger_id
+    (low, high), (reported_low, reported_high) = session, reported
+    rows = conn.execute(_METER_VALUES, (charger, reported_low, reported_high, *match, budget.query_limit)).fetchall()
+    if reported_low > low:
+        rows = conn.execute(_METER_VALUE_BEFORE, (charger, low, reported_low, *match)).fetchall() + rows
+    if reported_high < high:
+        rows += conn.execute(_METER_VALUE_AFTER, (charger, reported_high, high, *match)).fetchall()
     budget.spend(len(rows))
     return _meter_exchanges(rows)
 
