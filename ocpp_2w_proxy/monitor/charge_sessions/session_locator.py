@@ -181,7 +181,11 @@ class _Located:
     anchor: Anchor
     start: tuple
     stop: tuple | None
-    next_start_at: float | None
+    next_start: tuple[float, int | None] | None  # when the next session on the connector started, and its id
+
+    @property
+    def next_start_at(self) -> float | None:
+        return None if self.next_start is None else self.next_start[0]
 
 
 class _FrameBudget:
@@ -248,8 +252,7 @@ def _locate(conn: sqlite3.Connection, anchors: Sequence[Anchor]) -> list[_Locate
     for anchor in anchors:
         start = starts[anchor.rowid]
         next_start = _next_start(conn, anchor, connector_id=start[5])
-        next_start_at = None if next_start is None else next_start[0]
-        located.append(_Located(anchor, start, _stop_row(conn, anchor, next_start), next_start_at))
+        located.append(_Located(anchor, start, _stop_row(conn, anchor, next_start), next_start))
     return located
 
 
@@ -271,19 +274,28 @@ def _stop_row(conn: sqlite3.Connection, anchor: Anchor, next_start: tuple[float,
     transaction id. With the same id, a Stop after the next Start is the next session's own."""
     if next_start is None:
         upper = anchor.started_at + MAX_SESSION_SECONDS
+    elif _reuses_id(anchor, next_start):
+        upper = next_start[0]
     else:
-        next_start_at, next_transaction_id = next_start
-        same_id = next_transaction_id == anchor.transaction_id
-        upper = next_start_at if same_id else next_start_at + RECEIVE_SLACK_SECONDS
+        upper = next_start[0] + RECEIVE_SLACK_SECONDS
     return conn.execute(_STOP, (anchor.transaction_id, anchor.charger_id, anchor.started_at, upper)).fetchone()
 
 
+def _reuses_id(anchor: Anchor, next_start: tuple[float, int | None]) -> bool:
+    """Whether the next session has the same transaction id, so its rows from its Start on are not this one's."""
+    return next_start[1] == anchor.transaction_id
+
+
 def _window(item: _Located, now: float) -> tuple[float, float]:
-    """The receive times that can belong to the session, for its MeterValues and for gaps."""
+    """The receive times that can belong to the session, for its MeterValues and for gaps. A session stopped
+    shortly before the next one started with the same transaction id ends at that Start, not after the slack."""
     low = item.anchor.started_at
-    if item.stop is not None:
-        return low, item.stop[3] + RECEIVE_SLACK_SECONDS
-    return low, min(item.next_start_at or now, low + MAX_SESSION_SECONDS)
+    if item.stop is None:
+        return low, min(item.next_start_at or now, low + MAX_SESSION_SECONDS)
+    high = item.stop[3] + RECEIVE_SLACK_SECONDS
+    if item.next_start is not None and _reuses_id(item.anchor, item.next_start):
+        high = min(high, item.next_start[0])
+    return low, high
 
 
 def _receive_end(item: _Located, high: float) -> float:

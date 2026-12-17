@@ -272,6 +272,18 @@ def test_a_missing_stop_is_not_taken_from_a_quick_next_session_with_the_same_tra
     assert one_session(monitor_conn, second).stop.started_at == T0 + 1120
 
 
+def test_meter_values_of_a_quick_next_session_with_the_same_transaction_id_are_not_the_stopped_ones(monitor_conn, put):
+    first = put(charge_start(T0, wire="a", tx=1))
+    put(charge_meter_values(T0 + 60, "m1", [(iso(T0 + 60), 1)], tx=1))
+    put(charge_stop(T0 + 120, "p1", tx=1, meter_stop=10))
+    put(charge_start(T0 + 180, wire="b", tx=1))
+    put(charge_meter_values(T0 + 200, "m2", [(iso(T0 + 200), 11)], tx=1))
+
+    session = one_session(monitor_conn, first)
+
+    assert [mv.started_at - T0 for mv in session.meter_values] == [60.0]
+
+
 def test_a_stop_received_just_after_a_next_session_with_another_transaction_id_is_kept(monitor_conn, put):
     first = put(charge_start(T0, wire="a", tx=1))
     put(charge_start(T0 + 1000, wire="b", tx=2))
