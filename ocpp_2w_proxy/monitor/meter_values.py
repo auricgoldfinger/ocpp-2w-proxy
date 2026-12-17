@@ -50,12 +50,18 @@ def _reading(meter_value: Any, measurand: str) -> float | None:
 
 
 def register_value(sampled: Any, measurand: str) -> float | None:
-    """One ``measurand`` value in Wh or W from a ``sampledValue`` list: the total, else the sum of the phases."""
+    """One ``measurand`` value in Wh or W from a ``sampledValue`` list: the total, else the sum of the phases, taken
+    from the first location by preference that has a usable value."""
     if not isinstance(sampled, list):
         return None
-    entries = _at_preferred_location(_matching(sampled, measurand))
-    total = _total(entries, measurand)
-    return total if total is not None else _phase_sum(entries, measurand)
+    entries = _matching(sampled, measurand)
+    for location in _locations_by_preference(entries):
+        at_location = [entry for entry in entries if entry.get("location", _DEFAULT_LOCATION) == location]
+        total = _total(at_location, measurand)
+        value = total if total is not None else _phase_sum(at_location, measurand)
+        if value is not None:
+            return value
+    return None
 
 
 def _matching(sampled: list[Any], measurand: str) -> list[dict[str, Any]]:
@@ -68,12 +74,11 @@ def _matching(sampled: list[Any], measurand: str) -> list[dict[str, Any]]:
     ]
 
 
-def _at_preferred_location(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    for location in _LOCATION_PREFERENCE:
-        found = [entry for entry in entries if entry.get("location", _DEFAULT_LOCATION) == location]
-        if found:
-            return found
-    return []
+def _locations_by_preference(entries: list[dict[str, Any]]) -> list[object]:
+    """Outlet, then Inlet, then any other location (EV, Cable, ...) in the order the charger sent them."""
+    present = list(dict.fromkeys(entry.get("location", _DEFAULT_LOCATION) for entry in entries))
+    preferred = [location for location in _LOCATION_PREFERENCE if location in present]
+    return preferred + [location for location in present if location not in _LOCATION_PREFERENCE]
 
 
 def _total(entries: list[dict[str, Any]], measurand: str) -> float | None:

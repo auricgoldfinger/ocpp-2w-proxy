@@ -105,7 +105,14 @@ def sample(value, **fields):
         pytest.param([sample(n, phase=f"L{n}-N") for n in (1, 2, 3)], POWER, 6.0, id="phase-to-neutral fallback"),
         pytest.param([sample(5, phase="L1"), sample(99, phase="N")], POWER, 5.0, id="neutral ignored"),
         pytest.param([sample(5, phase="L1-L2")], POWER, None, id="line-to-line ignored"),
-        pytest.param([sample(7, location="EV")], POWER, None, id="EV only"),
+        pytest.param([sample(7, location="EV")], POWER, 7.0, id="EV only"),
+        pytest.param(
+            [sample(7, location="Cable"), sample(8, location="EV")], POWER, 7.0, id="other locations in order"
+        ),
+        pytest.param([sample(7, location="EV"), sample(6, location="Inlet")], POWER, 6.0, id="inlet beats other"),
+        pytest.param(
+            [sample(5, unit="furlong"), sample(7, location="Inlet")], POWER, 7.0, id="unusable outlet falls to inlet"
+        ),
         pytest.param([sample(7, location="Inlet")], POWER, 7.0, id="inlet without outlet"),
         pytest.param([sample(7, location="Inlet"), sample(9, location="Outlet")], POWER, 9.0, id="outlet beats inlet"),
         pytest.param([sample(8), sample(7, location="Inlet")], POWER, 8.0, id="missing location is outlet"),
