@@ -1,14 +1,24 @@
 import itertools
+import json
 import time
+from zoneinfo import ZoneInfo
 
 import pytest
 from monitor_events import charge_meter_values, charge_start, charge_stop, iso, store, withheld_start
+from test_monitor_queries import clock_expiring_on_call
 
-from ocpp_2w_proxy.monitor import db
+from ocpp_2w_proxy.monitor import db, payload_blob, queries
+from ocpp_2w_proxy.monitor.charge_sessions import session_locator
+from ocpp_2w_proxy.monitor.charge_sessions.charge_session_query import (
+    ChargeSessionDetailQuery,
+    ChargeSessionQuery,
+    charge_session_detail,
+    list_charge_sessions,
+)
 from ocpp_2w_proxy.monitor.charge_sessions.session_assembly import assemble
-from ocpp_2w_proxy.monitor.charge_sessions.session_locator import find_anchor, load_sessions
+from ocpp_2w_proxy.monitor.charge_sessions.session_locator import SessionFilter, find_anchor, load_sessions
 from ocpp_2w_proxy.monitor.gaps import Gap
-from ocpp_2w_proxy.monitor.queries import read_transaction
+from ocpp_2w_proxy.monitor.queries import ReadTooLarge, read_transaction
 from ocpp_2w_proxy.monitor.rows import WriteBatch
 
 DAY = 1_797_465_600.0  # 2026-12-17T00:00:00Z
@@ -274,3 +284,145 @@ def test_a_session_over_the_autumn_dst_change_has_four_distinct_local_quarters(m
 
     assert [quarter.start for quarter in session.quarters] == [begin + 900 * n for n in range(4)]
     assert energies(session) == [1000] * 4
+
+
+# --- the entry points and the JSON view ----------------------------------------------------
+
+
+def listing(conn, *, now=T0 + 86400, **options):
+    filter_options = {key: options.pop(key) for key in ("charger", "limit") if key in options}
+    query = ChargeSessionQuery(filter=SessionFilter(**filter_options), **options)
+    return json.loads(list_charge_sessions(conn, query, now=now).body)
+
+
+def detail(conn, session_id, *, now=T0 + 86400):
+    rendered = charge_session_detail(conn, session_id, ChargeSessionDetailQuery(), now=now)
+    return None if rendered is None else json.loads(rendered.body)
+
+
+def test_worked_example_detail_json(monitor_conn, put):
+    start = put_worked_example(put)
+
+    body = detail(monitor_conn, start)
+
+    assert body["tz"] == "Europe/Brussels"
+    assert body["session_id"] == str(start)
+    assert body["started_at"] == "2026-12-17T10:07:00Z"
+    assert body["energy_wh"] == 2940
+    assert body["energy_kwh"] == 2.94
+    assert (body["meter_start_wh"], body["meter_stop_wh"]) == (1_000_000, 1_002_940)
+    assert [q["energy_wh"] for q in body["quarters"]] == [960, 1800, 180]
+    first = body["quarters"][0]
+    assert first["start"] == "2026-12-17T10:00:00Z"
+    assert first["end"] == "2026-12-17T10:15:00Z"
+    assert first["local_day"] == "2026-12-17"
+    assert first["local_start"] == "2026-12-17T11:00:00+01:00"
+    assert first["quality"] == "estimated"
+    assert first["max_gap_s"] == 480.0
+
+
+def test_listing_without_quarters_has_null_quarters_and_boolean_flags(monitor_conn, put):
+    put_worked_example(put)
+
+    body = listing(monitor_conn)
+
+    (session,) = body["sessions"]
+    assert session["quarters"] is None
+    assert session["energy_wh"] == 2940
+    assert body["next"] is None
+    flags = ("in_progress", "stop_missing", "incomplete", "anomaly", "clock_suspect", "zone_assumed")
+    assert all(isinstance(session[flag], bool) for flag in flags)
+
+
+def test_listing_with_quarters_includes_them(monitor_conn, put):
+    put_worked_example(put)
+
+    (session,) = listing(monitor_conn, quarters=True)["sessions"]
+
+    assert [q["energy_wh"] for q in session["quarters"]] == [960, 1800, 180]
+
+
+def test_a_blocked_start_is_not_listed_and_has_no_detail(monitor_conn, put):
+    start = put(charge_start(T0, status="Blocked"))
+
+    assert listing(monitor_conn)["sessions"] == []
+    assert detail(monitor_conn, start) is None
+
+
+def test_a_withheld_session_is_not_listed(monitor_conn, put):
+    put(withheld_start(T0))
+
+    assert listing(monitor_conn)["sessions"] == []
+
+
+def test_the_status_filter_separates_running_from_stopped(monitor_conn, put):
+    stopped = put(charge_start(T0, wire="a", tx=1))
+    put(charge_stop(T0 + 100, "p", tx=1, meter_stop=1_000_100))
+    running = put(charge_start(T0 + 3600, wire="b", tx=2, connector=2))
+
+    def ids_of(status):
+        return [s["session_id"] for s in listing(monitor_conn, status=status)["sessions"]]
+
+    assert ids_of("running") == [str(running)]
+    assert ids_of("stopped") == [str(stopped)]
+    assert ids_of(None) == [str(running), str(stopped)]
+
+
+def test_the_listing_pages_with_a_cursor(monitor_conn, put):
+    for n in range(3):
+        put(charge_start(T0 + n * 100, wire=f"s{n}", tx=n + 1))
+
+    page = listing(monitor_conn, limit=2)
+
+    assert len(page["sessions"]) == 2
+    assert page["next"] is not None
+
+
+def test_a_detail_of_an_unknown_session_is_none(monitor_conn):
+    assert detail(monitor_conn, 12345) is None
+
+
+def test_the_dst_night_has_four_local_labels_with_two_offsets(monitor_conn, put):
+    begin = 1_792_888_200.0  # 2026-10-25T00:30:00Z
+    start = put(charge_start(begin))
+    put(charge_stop(begin + 3600, "p", meter_stop=1_004_000))
+
+    labels = [q["local_start"][11:] for q in detail(monitor_conn, start)["quarters"]]
+
+    assert labels == ["02:30:00+02:00", "02:45:00+02:00", "02:00:00+01:00", "02:15:00+01:00"]
+    assert len({label[-6:] for label in labels}) == 2
+
+
+def test_the_tz_parameter_only_changes_the_local_labels(monitor_conn, put):
+    start = put_worked_example(put)
+    query = ChargeSessionDetailQuery(tz=ZoneInfo("UTC"))
+
+    body = json.loads(charge_session_detail(monitor_conn, start, query, now=T0 + 86400).body)
+
+    assert body["tz"] == "UTC"
+    assert body["quarters"][0]["local_start"] == "2026-12-17T10:00:00+00:00"
+    assert body["quarters"][0]["start"] == "2026-12-17T10:00:00Z"
+
+
+def test_brussels_zone_data_is_available():
+    assert ZoneInfo("Europe/Brussels").key == "Europe/Brussels"
+
+
+def test_decoding_does_not_count_against_the_time_limit(monitor_conn, put, monkeypatch):
+    put_worked_example(put)
+    query = ChargeSessionQuery(quarters=True)
+    expected = list_charge_sessions(monitor_conn, query, now=T0 + 86400)
+    monkeypatch.setattr(queries, "_PROGRESS_STEPS", 1)
+    clock = clock_expiring_on_call(monkeypatch, payload_blob, "decode")
+
+    assert list_charge_sessions(monitor_conn, query, now=T0 + 86400, clock=clock) == expected
+
+
+def test_too_many_meter_frames_propagate_as_read_too_large(monitor_conn, put, monkeypatch):
+    put(charge_start(T0))
+    for n in range(3):
+        put(charge_meter_values(T0 + 10 + n, f"m{n}", [(iso(T0 + 10 + n), 1_000_000 + n)]))
+    monkeypatch.setattr(session_locator, "MAX_METER_FRAMES", 1)
+
+    with pytest.raises(ReadTooLarge):
+        list_charge_sessions(monitor_conn, ChargeSessionQuery(quarters=True), now=T0 + 86400)
