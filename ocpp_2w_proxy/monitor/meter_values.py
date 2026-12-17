@@ -11,6 +11,11 @@ POWER = "Power.Active.Import"
 _DEFAULT_MEASURAND = ENERGY
 _UNIT_FACTORS = {"Wh": 1.0, "kWh": 1000.0, "W": 1.0, "kW": 1000.0}
 _DEFAULT_UNIT = {ENERGY: "Wh", POWER: "W"}
+_DEFAULT_FORMAT = "Raw"
+_SIGNED = "SignedData"
+_DEFAULT_LOCATION = "Outlet"
+_LOCATION_PREFERENCE = ("Outlet", "Inlet")
+_PHASE_SETS = (("L1", "L2", "L3"), ("L1-N", "L2-N", "L3-N"))
 
 
 def number(value: Any) -> float | None:
@@ -28,7 +33,7 @@ def number(value: Any) -> float | None:
 
 
 def latest_reading(payload: Any, measurand: str) -> float | None:
-    """The newest total (phase-less, or the first phase when only phases exist) of ``measurand`` in Wh or W."""
+    """The newest total (phase-less, or the sum of the phases when only phases exist) of ``measurand`` in Wh or W."""
     meter_values = payload.get("meterValue") if isinstance(payload, dict) else None
     if not isinstance(meter_values, list):
         return None
@@ -41,16 +46,55 @@ def latest_reading(payload: Any, measurand: str) -> float | None:
 
 def _reading(meter_value: Any, measurand: str) -> float | None:
     sampled = meter_value.get("sampledValue") if isinstance(meter_value, dict) else None
+    return register_value(sampled, measurand)
+
+
+def register_value(sampled: Any, measurand: str) -> float | None:
+    """One ``measurand`` value in Wh or W from a ``sampledValue`` list: the total, else the sum of the phases."""
     if not isinstance(sampled, list):
         return None
-    matching = [
+    entries = _at_preferred_location(_matching(sampled, measurand))
+    total = _total(entries, measurand)
+    return total if total is not None else _phase_sum(entries, measurand)
+
+
+def _matching(sampled: list[Any], measurand: str) -> list[dict[str, Any]]:
+    return [
         value
         for value in sampled
-        if isinstance(value, dict) and value.get("measurand", _DEFAULT_MEASURAND) == measurand
+        if isinstance(value, dict)
+        and value.get("measurand", _DEFAULT_MEASURAND) == measurand
+        and value.get("format", _DEFAULT_FORMAT) != _SIGNED
     ]
-    totals = [value for value in matching if "phase" not in value] or matching
-    for value in totals:
-        reading = _in_base_unit(value, measurand)
+
+
+def _at_preferred_location(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    for location in _LOCATION_PREFERENCE:
+        found = [entry for entry in entries if entry.get("location", _DEFAULT_LOCATION) == location]
+        if found:
+            return found
+    return []
+
+
+def _total(entries: list[dict[str, Any]], measurand: str) -> float | None:
+    return _first_convertible([entry for entry in entries if "phase" not in entry], measurand)
+
+
+def _phase_sum(entries: list[dict[str, Any]], measurand: str) -> float | None:
+    for phases in _PHASE_SETS:
+        readings = [
+            _first_convertible([entry for entry in entries if entry.get("phase") == phase], measurand)
+            for phase in phases
+        ]
+        present = [reading for reading in readings if reading is not None]
+        if present:
+            return sum(present)
+    return None
+
+
+def _first_convertible(entries: list[dict[str, Any]], measurand: str) -> float | None:
+    for entry in entries:
+        reading = _in_base_unit(entry, measurand)
         if reading is not None:
             return reading
     return None
