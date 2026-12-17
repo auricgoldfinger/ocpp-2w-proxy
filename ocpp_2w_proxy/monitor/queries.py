@@ -45,6 +45,10 @@ class ReadTimeLimit(sqlite3.OperationalError):
     raises is reported by SQLite as an interrupt too."""
 
 
+class ReadTooLarge(ReadTimeLimit):
+    """A read that would load more rows than a request may decode."""
+
+
 @dataclass(frozen=True)
 class ExchangeQuery:
     """The filters of ``GET /api/exchanges``, already parsed."""
@@ -77,7 +81,7 @@ def list_exchanges(
     limit = min(max(query.limit, 1), MAX_LIMIT)
     filters, params = _filters(query)
     page_filters, page_params = _page_filters(query)
-    with _reading(conn, clock):
+    with read_transaction(conn, clock):
         rows = conn.execute(
             f"SELECT {_EXCHANGE_COLUMNS} FROM exchanges e {_where(filters + page_filters)}"
             " ORDER BY e.started_at DESC, e.id DESC LIMIT ?",
@@ -104,7 +108,7 @@ def exchange_detail(
     clock: Clock = time.thread_time,
 ) -> bytes | None:
     """The summary plus the origin payload, every frame (payload filled in) and every decision; None if unknown."""
-    with _reading(conn, clock):
+    with read_transaction(conn, clock):
         row = conn.execute(
             f"SELECT {_EXCHANGE_COLUMNS} FROM exchanges e WHERE e.exchange_id = ?", (exchange_id,)
         ).fetchone()
@@ -121,7 +125,7 @@ def exchange_detail(
 
 def session_summary(conn: sqlite3.Connection, transaction_id: int, *, clock: Clock = time.thread_time) -> bytes | None:
     """The aggregate of one primary transaction for the session header; None when no exchange names it."""
-    with _reading(conn, clock):
+    with read_transaction(conn, clock):
         charger_id, started_at, exchanges, problems = conn.execute(
             "SELECT charger_id, min(started_at), count(*), coalesce(sum(problem), 0) FROM exchanges"
             " WHERE transaction_id = ?",
@@ -157,7 +161,7 @@ def links_report(
     conn: sqlite3.Connection, snapshot: Mapping[str, Any], since: float, *, clock: Clock = time.thread_time
 ) -> bytes:
     """The live ``snapshot`` (taken on the loop from the channels) plus link history and gaps since ``since``."""
-    with _reading(conn, clock):
+    with read_transaction(conn, clock):
         history = conn.execute(
             "SELECT charger_id, peer, at, up, note FROM links WHERE at >= ? ORDER BY at, rowid", (since,)
         ).fetchall()
@@ -193,7 +197,7 @@ def rebuild_projections(
 
 
 @contextmanager
-def _reading(conn: sqlite3.Connection, clock: Clock) -> Iterator[None]:
+def read_transaction(conn: sqlite3.Connection, clock: Clock) -> Iterator[None]:
     """One short read transaction; a query still running after READ_TIME_LIMIT raises ReadTimeLimit.
 
     The time limit covers only the statements in between: an interrupted BEGIN would escape untranslated, and an
@@ -274,7 +278,7 @@ def _page_filters(query: ExchangeQuery) -> tuple[list[str], list[Any]]:
         params.extend(query.exclude)
     if query.before is not None:
         clauses.append("(e.started_at, e.id) < (?, ?)")
-        params.extend(_parse_cursor(query.before))
+        params.extend(parse_cursor(query.before))
     return clauses, params
 
 
@@ -288,10 +292,14 @@ def _escape_like(text: str) -> str:
 
 def _cursor(row: tuple) -> str:
     rowid, _, _, _, _, started_at, *_ = row
+    return format_cursor(started_at, rowid)
+
+
+def format_cursor(started_at: float, rowid: int) -> str:
     return f"{started_at!r}:{rowid}"
 
 
-def _parse_cursor(cursor: str) -> tuple[float, int]:
+def parse_cursor(cursor: str) -> tuple[float, int]:
     try:
         started_at, rowid = cursor.split(":")
         return float(started_at), int(rowid)
