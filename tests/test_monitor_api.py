@@ -9,18 +9,31 @@ from types import SimpleNamespace
 import pytest
 from conftest import CHARGER_ID, make_raw_config
 from fakes import http_exchange, open_event_stream
-from monitor_events import CP, blocked, heartbeat, meter_values, start, store
+from monitor_events import (
+    CP,
+    blocked,
+    charge_meter_values,
+    charge_start,
+    charge_stop,
+    heartbeat,
+    iso,
+    meter_values,
+    start,
+    store,
+)
 
 from ocpp_2w_proxy.config import parse
 from ocpp_2w_proxy.monitor import api, db
 from ocpp_2w_proxy.monitor.api import MonitorApi
 from ocpp_2w_proxy.monitor.gaps import Gap
 from ocpp_2w_proxy.monitor.live_hub import MAX_SUBSCRIBERS, LiveHub
-from ocpp_2w_proxy.monitor.queries import ReadTimeLimit
+from ocpp_2w_proxy.monitor.queries import ReadTimeLimit, ReadTooLarge
 from ocpp_2w_proxy.monitor.rows import LinkRow, WriteBatch
 from ocpp_2w_proxy.monitor.sqlite_worker import SqliteWorker
 
 NOW = 100_000.0
+T0 = 1_797_465_600.0 + 10 * 3600 + 7 * 60  # 2026-12-17T10:07:00Z, the worked example's start
+SESSION_ID = "1001"
 SUMMARY_KEYS = {
     "id", "charger_id", "origin", "action", "started_at", "last_at", "outcome", "problem", "incomplete",
     "transaction_id", "connector_id", "id_tag", "headline", "not_sent", "legs",
@@ -61,8 +74,15 @@ def write_store(conn):
     )
 
 
-@pytest.fixture
-async def monitor(tmp_path, serve_http):
+def write_worked_example(conn):
+    """Start 10:07:00 at 1,000,000 Wh; readings 10:14 and 10:22; stop 10:31:30 at 1,002,940 Wh."""
+    store(conn, int(SESSION_ID), charge_start(T0))
+    store(conn, 1002, charge_meter_values(T0 + 420, "m1", [(iso(T0 + 420), 1_000_840)]))
+    store(conn, 1003, charge_meter_values(T0 + 900, "m2", [(iso(T0 + 900), 1_001_800)]))
+    store(conn, 1004, charge_stop(T0 + 1470, "p", meter_stop=1_002_940))
+
+
+async def serve_monitor(tmp_path, serve_http, populate, clock):
     raw = make_raw_config("ws://primary", ["ws://stats"], tmp_path, secondary={"forward_actions": ["MeterValues"]})
     raw["monitor"] = {"retention_days": 30}
     config = parse(raw, {"TAP_PASSWORD": "secret"})
@@ -70,13 +90,32 @@ async def monitor(tmp_path, serve_http):
     writer = SqliteWorker(path, readonly=False)
     reader = SqliteWorker(path, readonly=True)
     await writer.run(db.prepare_writer)
-    await writer.run(write_store)
+    await writer.run(populate)
     hub = LiveHub()
     connected = {CHARGER_ID}
-    api = MonitorApi(config, reader, hub, lambda: SNAPSHOT, lambda: connected, clock=lambda: NOW)
+    api = MonitorApi(config, reader, hub, lambda: SNAPSHOT, lambda: connected, clock=clock)
     port = await serve_http(api.handle, max_connections=16)
-    yield SimpleNamespace(port=port, hub=hub, connected=connected)
-    hub.close()
+    return SimpleNamespace(port=port, hub=hub, connected=connected), reader, writer
+
+
+@pytest.fixture
+async def monitor(tmp_path, serve_http):
+    served, reader, writer = await serve_monitor(tmp_path, serve_http, write_store, lambda: NOW)
+    yield served
+    served.hub.close()
+    await reader.close()
+    await writer.close()
+
+
+@pytest.fixture
+async def charge_monitor(tmp_path, serve_http):
+    def populate(conn):
+        write_store(conn)
+        write_worked_example(conn)
+
+    served, reader, writer = await serve_monitor(tmp_path, serve_http, populate, lambda: T0 + 86400)
+    yield served
+    served.hub.close()
     await reader.close()
     await writer.close()
 
@@ -211,9 +250,18 @@ async def test_the_monitor_own_origin_is_allowed(monitor):
     assert reply.status == 200
 
 
-@pytest.mark.parametrize("path", ["/api/config", "/api/exchanges", "/api/exchanges/999"])
-async def test_api_json_is_never_sniffed_or_cached(monitor, path):
-    reply = await get(monitor, path)
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/api/config",
+        "/api/exchanges",
+        "/api/exchanges/999",
+        "/api/charge-sessions",
+        f"/api/charge-sessions/{SESSION_ID}",
+    ],
+)
+async def test_api_json_is_never_sniffed_or_cached(charge_monitor, path):
+    reply = await get(charge_monitor, path)
     assert reply.headers["x-content-type-options"] == "nosniff"
     assert reply.headers["cache-control"] == "no-store"
 
@@ -251,3 +299,66 @@ async def test_a_read_past_the_time_limit_is_503_and_logged_without_query_values
     assert (reply.status, reply.json()["error"]) == (503, "query_too_slow")
     assert "['charger', 'q']" in caplog.text
     assert "SECRET-TAG" not in caplog.text
+
+
+LISTED_KEYS = {
+    "session_id", "charger_id", "connector_id", "transaction_id", "id_tag", "started_at", "stopped_at", "stop_reason",
+    "meter_start_wh", "meter_stop_wh", "energy_wh", "energy_kwh", "covered_from", "covered_to", "in_progress",
+    "stop_missing", "incomplete", "anomaly", "clock_suspect", "zone_assumed", "clock_skew_s", "quarters",
+}  # fmt: skip
+
+
+async def test_charge_sessions_lists_the_worked_example_without_quarters(charge_monitor):
+    body = await get_json(charge_monitor, "/api/charge-sessions")
+
+    assert body.keys() == {"sessions", "next", "tz"}
+    session = next(session for session in body["sessions"] if session["session_id"] == SESSION_ID)
+    assert session.keys() == LISTED_KEYS
+    assert (session["session_id"], session["energy_wh"], session["quarters"]) == (SESSION_ID, 2940, None)
+    assert (body["next"], body["tz"]) == (None, "Europe/Brussels")
+
+
+async def test_charge_sessions_with_quarters_split_the_worked_example(charge_monitor):
+    body = await get_json(charge_monitor, "/api/charge-sessions?quarters=1")
+
+    quarters = next(s for s in body["sessions"] if s["session_id"] == SESSION_ID)["quarters"]
+    assert [quarter["energy_wh"] for quarter in quarters] == [960, 1800, 180]
+    assert quarters[0]["start"] == "2026-12-17T10:00:00Z"
+
+
+async def test_a_charge_session_detail_includes_the_quarters(charge_monitor):
+    session = await get_json(charge_monitor, f"/api/charge-sessions/{SESSION_ID}")
+
+    assert session["session_id"] == SESSION_ID
+    assert [quarter["energy_wh"] for quarter in session["quarters"]] == [960, 1800, 180]
+
+
+@pytest.mark.parametrize("session_id", ["4242", "1002", "99999999999999999999"])  # unknown, a MeterValues, too large
+async def test_an_unknown_charge_session_is_404(charge_monitor, session_id):
+    reply = await get(charge_monitor, f"/api/charge-sessions/{session_id}")
+
+    assert (reply.status, reply.json()["error"]) == (404, "not_found")
+
+
+@pytest.mark.parametrize("path", ["/api/charge-sessions?before=nonsense", "/api/charge-sessions?tz=Nope/Zone"])
+async def test_a_bad_charge_session_query_is_400(charge_monitor, path):
+    reply = await get(charge_monitor, path)
+
+    assert (reply.status, reply.json()["error"]) == (400, "bad_request")
+
+
+async def test_the_exchange_based_session_summary_is_unchanged(charge_monitor):
+    session = await get_json(charge_monitor, "/api/sessions/10216")
+
+    assert session["transaction_id"] == 10216
+
+
+async def test_a_listing_over_the_frame_budget_is_503_query_too_large(charge_monitor, monkeypatch):
+    def too_large(conn, query, *, now):
+        raise ReadTooLarge
+
+    monkeypatch.setattr(api, "list_charge_sessions", too_large)
+
+    reply = await get(charge_monitor, "/api/charge-sessions")
+
+    assert (reply.status, reply.json()["error"]) == (503, "query_too_large")
