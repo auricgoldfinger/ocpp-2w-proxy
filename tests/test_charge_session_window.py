@@ -47,6 +47,24 @@ def put_hourly_session(put, start_at, hours, *, stopped=True, tx=1, wire="s"):
     return start
 
 
+def put_session_queued_over_midnight(put):
+    """A session the charger started at 23:30 while offline until 01:00: its Start and the readings up to 01:00
+    arrive just after 01:00. It charges 2 kWh before midnight and 2 kWh after."""
+    start = put(charge_start(DAY + HOUR, wire="q-start", tx=7, meter_start=0, timestamp=iso(DAY - 1800)))
+    queued = [
+        (DAY - 900, 1000),
+        (DAY, 2000),
+        (DAY + 900, 2250),
+        (DAY + 1800, 2500),
+        (DAY + 2700, 2750),
+        (DAY + HOUR, 3000),
+    ]
+    for n, (at, wh) in enumerate(queued, start=1):
+        put(charge_meter_values(DAY + HOUR + n, f"q-m{n}", [(iso(at), wh)], tx=7))
+    put(charge_stop(DAY + 2 * HOUR, "q-stop", tx=7, meter_stop=4000))
+    return start
+
+
 def listing(conn, *, now, quarters=False, **window):
     query = ChargeSessionQuery(filter=SessionFilter(**window), quarters=quarters)
     return json.loads(list_charge_sessions(conn, query, now=now).body)["sessions"]
@@ -138,3 +156,13 @@ def test_the_detail_of_a_long_session_can_be_read_in_parts(monitor_conn, put, mo
 
     assert [part["energy_wh"] for part in parts] == [24 * WH_PER_HOUR] * 3
     assert all(part["clipped"] for part in parts)
+
+
+def test_a_session_received_after_until_is_cut_with_its_queued_readings(monitor_conn, put):
+    start = put_session_queued_over_midnight(put)
+
+    before = detail(monitor_conn, start, now=DAY + 86400, until=DAY)
+    after = detail(monitor_conn, start, now=DAY + 86400, since=DAY)
+
+    assert [q["energy_wh"] for q in before["quarters"]] == [1000, 1000]
+    assert (before["energy_wh"], after["energy_wh"]) == (2000, 2000)

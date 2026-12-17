@@ -25,9 +25,13 @@ class Window:
         )
 
     def receive_range(self, low: float, high: float) -> tuple[float, float]:
-        """The part of the receive span ``low..high`` whose messages can carry readings inside the window."""
+        """The part of the receive span ``low..high`` whose messages can carry readings inside the window.
+
+        A session whose Start was received after ``until`` was queued by a charger that was offline: the readings
+        it queued before ``until`` arrive right after that Start, so they are read from there.
+        """
         clipped_low = low if self.since is None else min(max(low, self.since - RECEIVE_SLACK_SECONDS), high)
-        clipped_high = high if self.until is None else min(high, self.until + RECEIVE_SLACK_SECONDS)
+        clipped_high = high if self.until is None else min(high, max(self.until, low) + RECEIVE_SLACK_SECONDS)
         return clipped_low, max(clipped_high, clipped_low)
 
     def holds_quarter(self, start: float) -> bool:
