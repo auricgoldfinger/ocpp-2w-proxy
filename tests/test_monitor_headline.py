@@ -54,14 +54,40 @@ def test_headline(action, payload, expected):
 
 
 @pytest.mark.parametrize("action", sorted(HEADLINES))
-@pytest.mark.parametrize("payload", [None, [], "x", {"meterValue": [{"sampledValue": [None, 3]}]}])
+@pytest.mark.parametrize(
+    "payload",
+    [
+        None,
+        [],
+        "x",
+        {"meterValue": [{"sampledValue": [None, 3]}]},
+        {"meterValue": [{"sampledValue": [{"value": "10", "location": ["Outlet"]}]}]},
+        {"meterValue": [{"sampledValue": [{"value": "10", "unit": {"Wh": 1}}]}]},
+        {"meterStart": float("nan"), "meterStop": float("inf")},
+    ],
+)
 def test_headline_never_raises_on_malformed_payloads(action, payload):
     headline(action, payload)
 
 
 @pytest.mark.parametrize(
     ("value", "expected"),
-    [(" 1.2", 1.2), (3, 3.0), (2.5, 2.5), ("", None), ("abc", None), (True, None), (None, None)],
+    [
+        (" 1.2", 1.2),
+        (3, 3.0),
+        (2.5, 2.5),
+        ("", None),
+        ("abc", None),
+        (True, None),
+        (None, None),
+        ("nan", None),
+        (" inf", None),
+        ("-Infinity", None),
+        ("1e400", None),
+        (float("nan"), None),
+        (float("inf"), None),
+        (10**400, None),
+    ],
 )
 def test_number(value, expected):
     assert number(value) == expected
@@ -120,6 +146,10 @@ def sample(value, **fields):
         pytest.param([sample(5, unit="furlong")], POWER, None, id="unknown unit skipped"),
         pytest.param([sample(0), sample(4, phase="L1")], POWER, 0.0, id="zero total is still a total"),
         pytest.param("x", POWER, None, id="not a list"),
+        pytest.param([sample(5, location=["Outlet"]), sample(7, location="Inlet")], POWER, 7.0, id="list location"),
+        pytest.param([sample(5, location={"x": 1})], POWER, None, id="object location"),
+        pytest.param([sample(5, unit=["W"]), sample(7, location="Inlet")], POWER, 7.0, id="list unit"),
+        pytest.param([sample("nan"), sample(7, location="Inlet")], POWER, 7.0, id="NaN value"),
     ],
 )
 def test_register_value(sampled, measurand, expected):

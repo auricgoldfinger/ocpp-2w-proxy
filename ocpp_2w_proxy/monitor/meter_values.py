@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 ENERGY = "Energy.Active.Import.Register"
@@ -19,17 +20,27 @@ _PHASE_SETS = (("L1", "L2", "L3"), ("L1-N", "L2-N", "L3-N"))
 
 
 def number(value: Any) -> float | None:
-    """A number, also from a numeric string with stray whitespace (``' 1.2'``); None for anything else."""
+    """A finite number, also from a numeric string with stray whitespace (``' 1.2'``); None for anything else,
+    NaN and infinity included (``json.loads`` accepts them, and they break any later arithmetic)."""
     if isinstance(value, bool):
         return None
     if isinstance(value, int | float):
-        return float(value)
-    if isinstance(value, str):
+        parsed = _float(value)
+    elif isinstance(value, str):
         try:
-            return float(value.strip())
+            parsed = float(value.strip())
         except ValueError:
             return None
-    return None
+    else:
+        return None
+    return parsed if parsed is not None and math.isfinite(parsed) else None
+
+
+def _float(value: int | float) -> float | None:
+    try:
+        return float(value)
+    except OverflowError:  # an int beyond the float range
+        return None
 
 
 def latest_reading(payload: Any, measurand: str) -> float | None:
@@ -56,7 +67,7 @@ def register_value(sampled: Any, measurand: str) -> float | None:
         return None
     entries = _matching(sampled, measurand)
     for location in _locations_by_preference(entries):
-        at_location = [entry for entry in entries if entry.get("location", _DEFAULT_LOCATION) == location]
+        at_location = [entry for entry in entries if _location(entry) == location]
         total = _total(at_location, measurand)
         value = total if total is not None else _phase_sum(at_location, measurand)
         if value is not None:
@@ -65,18 +76,25 @@ def register_value(sampled: Any, measurand: str) -> float | None:
 
 
 def _matching(sampled: list[Any], measurand: str) -> list[dict[str, Any]]:
+    """The usable entries of ``measurand``: an entry whose location is not text cannot be placed, so it is skipped."""
     return [
         value
         for value in sampled
         if isinstance(value, dict)
         and value.get("measurand", _DEFAULT_MEASURAND) == measurand
         and value.get("format", _DEFAULT_FORMAT) != _SIGNED
+        and _location(value) is not None
     ]
 
 
-def _locations_by_preference(entries: list[dict[str, Any]]) -> list[object]:
+def _location(entry: dict[str, Any]) -> str | None:
+    location = entry.get("location", _DEFAULT_LOCATION)
+    return location if isinstance(location, str) else None
+
+
+def _locations_by_preference(entries: list[dict[str, Any]]) -> list[str | None]:
     """Outlet, then Inlet, then any other location (EV, Cable, ...) in the order the charger sent them."""
-    present = list(dict.fromkeys(entry.get("location", _DEFAULT_LOCATION) for entry in entries))
+    present = list(dict.fromkeys(_location(entry) for entry in entries))
     preferred = [location for location in _LOCATION_PREFERENCE if location in present]
     return preferred + [location for location in present if location not in _LOCATION_PREFERENCE]
 
@@ -107,7 +125,8 @@ def _first_convertible(entries: list[dict[str, Any]], measurand: str) -> float |
 
 def _in_base_unit(sampled_value: dict[str, Any], measurand: str) -> float | None:
     amount = number(sampled_value.get("value"))
-    factor = _UNIT_FACTORS.get(sampled_value.get("unit", _DEFAULT_UNIT.get(measurand, "")))
+    unit = sampled_value.get("unit", _DEFAULT_UNIT.get(measurand, ""))
+    factor = _UNIT_FACTORS.get(unit) if isinstance(unit, str) else None
     if amount is None or factor is None:
         return None
     return amount * factor
