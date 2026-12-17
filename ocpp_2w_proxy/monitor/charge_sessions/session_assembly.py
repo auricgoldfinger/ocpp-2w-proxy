@@ -15,11 +15,13 @@ from .. import payload_blob
 from ..meter_values import number
 from .charger_time import parse_charger_time
 from .energy_register import Reading, energy_readings
-from .quarter_allocation import Allocation, MeterPoint, QuarterEnergy, allocate
-from .session_locator import RawExchange, RawFrame, RawSession
+from .quarter_allocation import Allocation, MeterPoint, QuarterEnergy, allocate, register_rise
+from .session_locator import MAX_SESSION_SECONDS, RawExchange, RawFrame, RawSession
 from .session_window import UNBOUNDED, Window, clip
 
 MAX_CLOCK_SKEW_SECONDS = 120.0
+# A charger time further ahead of its receive time than this is a broken clock, never a queued message.
+MAX_CLOCK_LEAD_SECONDS = 86400.0
 DECODE_SLICE = 200  # payloads decoded between two yields of the GIL to the relay
 _ACCEPTED = "Accepted"
 
@@ -56,8 +58,9 @@ class _Request:
 
     payload: dict[str, Any]
     at: float
+    received: float
     zone_assumed: bool
-    fell_back: bool  # the charger's timestamp was unusable, so the receive time stands in
+    fell_back: bool  # the charger's timestamp was unusable or implausible, so the receive time stands in
     skew: float | None
 
 
@@ -66,6 +69,7 @@ class _MeterValuesCall:
     transaction_id: int | None  # as stored: an integer transactionId, else None
     readings: list[Reading]
     skew: float | None
+    implausible: bool  # readings were dropped because their timestamp cannot be right
 
 
 def assemble(raw: RawSession, *, with_quarters: bool, now: float, window: Window = UNBOUNDED) -> ChargeSession | None:
@@ -81,8 +85,10 @@ def assemble(raw: RawSession, *, with_quarters: bool, now: float, window: Window
     stop_missing = stop is None and raw.next_start_at is not None
     calls = _meter_value_calls(raw)
     readings = _attributed_readings(raw, calls, start, stop, now=now)
+    stop_data_implausible = False
     if stop is not None:
-        readings += energy_readings(stop.payload.get("transactionData"))
+        stop_data, stop_data_implausible = _plausible_readings(stop.payload.get("transactionData"), stop.received)
+        readings += stop_data
     readings.sort(key=lambda reading: reading.at)
     zone_assumed = _zone_assumed(start, stop, readings)
     meter_start = number(start.payload.get("meterStart"))
@@ -113,7 +119,13 @@ def assemble(raw: RawSession, *, with_quarters: bool, now: float, window: Window
         stop_missing=stop_missing,
         incomplete=raw.gap_overlap or raw.start.incomplete or (raw.stop is not None and raw.stop.incomplete),
         anomaly=anomaly or allocation.anomaly or (meter_start is None) or (stop is not None and meter_stop is None),
-        clock_suspect=start.fell_back or (stop is not None and stop.fell_back) or _skewed(skew),
+        clock_suspect=(
+            start.fell_back
+            or (stop is not None and stop.fell_back)
+            or stop_data_implausible
+            or any(call.implausible for call in calls)
+            or _skewed(skew)
+        ),
         zone_assumed=zone_assumed,
         clock_skew_s=skew,
         quarters=allocation.quarters if with_quarters and raw.meter_values is not None else None,
@@ -148,8 +160,20 @@ def _request(exchange: RawExchange) -> _Request:
     frame_at = exchange.started_at if frame is None else frame.at
     parsed = parse_charger_time(payload.get("timestamp"))
     if parsed is None:
-        return _Request(payload, frame_at, False, True, None)
-    return _Request(payload, parsed.at, parsed.zone_assumed, False, frame_at - parsed.at)
+        return _Request(payload, frame_at, frame_at, False, True, None)
+    skew = frame_at - parsed.at
+    if not _plausible(parsed.at, frame_at):
+        return _Request(payload, frame_at, frame_at, False, True, skew)
+    return _Request(payload, parsed.at, frame_at, parsed.zone_assumed, False, skew)
+
+
+def _plausible(at: float, received: float) -> bool:
+    """Whether a charger time can be right for a message received at ``received``.
+
+    A charger may queue messages while offline, so a time well before the receive time is fine, up to the longest
+    session. A clock reset to 1970 or set years ahead is not, and would make the quarters span decades.
+    """
+    return received - MAX_SESSION_SECONDS <= at <= received + MAX_CLOCK_LEAD_SECONDS
 
 
 def _text(value: object) -> str | None:
@@ -169,10 +193,16 @@ def _meter_value_calls(raw: RawSession) -> list[_MeterValuesCall]:
         if frame is None or payload.get("connectorId") == 0:
             continue
         entries = payload.get("meterValue")
-        calls.append(
-            _MeterValuesCall(exchange.transaction_id, energy_readings(entries), _entries_skew(frame.at, entries))
-        )
+        readings, implausible = _plausible_readings(entries, frame.at)
+        calls.append(_MeterValuesCall(exchange.transaction_id, readings, _entries_skew(frame.at, entries), implausible))
     return calls
+
+
+def _plausible_readings(entries: object, received: float) -> tuple[list[Reading], bool]:
+    """The readings of ``entries`` whose time can be right, and whether any were dropped."""
+    readings = energy_readings(entries)
+    plausible = [reading for reading in readings if _plausible(reading.at, received)]
+    return plausible, len(plausible) < len(readings)
 
 
 def _entries_skew(frame_at: float, entries: object) -> float | None:
@@ -249,7 +279,7 @@ def _register_difference(
     """A stopped session listed without quarters: only the two registers are known."""
     if stop is None or meter_stop is None:
         return Allocation(None, (), False, None, None)
-    energy = round(meter_stop - meter_start)
+    energy = register_rise(meter_start, meter_stop)
     if energy < 0:
         return Allocation(None, (), True, start.at, stop.at)
     return Allocation(energy, (), False, start.at, stop.at)

@@ -186,6 +186,20 @@ def test_a_session_without_stop_or_next_start_is_in_progress(monitor_conn, put):
     assert session.energy_wh == 840
 
 
+def test_a_long_running_session_is_listed_without_reading_every_meter_values(monitor_conn, put, monkeypatch):
+    monkeypatch.setattr(session_locator, "MAX_METER_FRAMES", 3)
+    start = put(charge_start(T0))
+    for n in range(10):
+        put(charge_meter_values(T0 + 60 * (n + 1), f"m{n}", [(iso(T0 + 60 * (n + 1)), 1_000_000 + 100 * (n + 1))]))
+
+    rendered = list_charge_sessions(monitor_conn, ChargeSessionQuery(), now=T0 + 3600)
+
+    (session,) = json.loads(rendered.body)["sessions"]
+    assert session["session_id"] == str(start)
+    assert session["energy_wh"] == 1000
+    assert session["in_progress"] is True
+
+
 def test_a_later_start_marks_the_missing_stop_and_ignores_later_readings_without_transaction_id(monitor_conn, put):
     start = put(charge_start(T0, wire="a", tx=1))
     put(charge_meter_values(T0 + 420, "m1", [(iso(T0 + 420), 1_000_840)], tx=1))
@@ -239,6 +253,98 @@ def test_missing_meter_start_without_readings_has_no_energy(monitor_conn, put):
     assert session.energy_wh is None
     assert session.quarters == ()
     assert session.anomaly
+
+
+@pytest.mark.parametrize("meter_start", [float("nan"), float("inf"), "nan", "-Infinity"])
+def test_a_non_finite_meter_start_counts_as_missing(monitor_conn, put, meter_start):
+    start = put(charge_start(T0, meter_start=meter_start))
+    put(charge_meter_values(T0 + 60, "m1", [(iso(T0 + 60), 1_000_100)]))
+    put(charge_stop(T0 + 840, "p", meter_stop=1_000_900))
+
+    listed = assembled(monitor_conn, start, quarters=False)
+    detailed = assembled(monitor_conn, start)
+
+    assert (listed.meter_start_wh, listed.energy_wh, listed.anomaly) == (None, None, True)
+    assert (detailed.meter_start_wh, detailed.energy_wh, detailed.anomaly) == (1_000_100, 800, True)
+
+
+@pytest.mark.parametrize("meter_stop", [float("nan"), float("-inf"), "inf"])
+def test_a_non_finite_meter_stop_counts_as_missing(monitor_conn, put, meter_stop):
+    start = put(charge_start(T0))
+    put(charge_stop(T0 + 840, "p", meter_stop=meter_stop))
+
+    for quarters in (False, True):
+        session = assembled(monitor_conn, start, quarters=quarters)
+        assert (session.meter_stop_wh, session.anomaly) == (None, True)
+
+
+def test_registers_too_large_to_subtract_as_floats_are_listed(monitor_conn, put):
+    start = put(charge_start(T0, meter_start=-1e308))
+    put(charge_stop(T0 + 840, "p", meter_stop=1e308))
+
+    assert assembled(monitor_conn, start, quarters=False).energy_wh == 2 * int(1e308)
+
+
+def test_a_listing_with_a_non_finite_meter_start_still_renders(monitor_conn, put):
+    put(charge_start(T0, meter_start=float("nan")))
+    put(charge_stop(T0 + 840, "p", meter_stop=float("inf")))
+
+    for quarters in (False, True):
+        rendered = list_charge_sessions(monitor_conn, ChargeSessionQuery(quarters=quarters), now=T0 + 86400)
+        (session,) = json.loads(rendered.body)["sessions"]
+        assert session["energy_wh"] is None
+
+
+# --- implausible charger clocks ------------------------------------------------------------
+
+
+def test_a_start_stamped_in_1970_falls_back_to_the_receive_time(monitor_conn, put):
+    start = put(charge_start(T0, timestamp="1970-01-01T00:00:00Z"))
+    put(charge_meter_values(T0 + 420, "m1", [(iso(T0 + 420), 1_000_840)]))
+    put(charge_stop(T0 + 1470, "p", meter_stop=1_002_940))
+
+    session = assembled(monitor_conn, start)
+
+    assert session.started_at == T0
+    assert session.clock_suspect
+    assert len(session.quarters) == 3
+    assert session.energy_wh == 2940
+
+
+def test_a_stop_stamped_years_ahead_falls_back_to_the_receive_time(monitor_conn, put):
+    start = put(charge_start(T0))
+    put(charge_stop(T0 + 1470, "p", meter_stop=1_002_940, timestamp="9999-12-31T23:59:59Z"))
+
+    session = assembled(monitor_conn, start)
+
+    assert session.stopped_at == T0 + 1470
+    assert session.clock_suspect
+    assert sum(energies(session)) == 2940
+    rendered = charge_session_detail(monitor_conn, start, ChargeSessionDetailQuery(), now=T0 + 86400)
+    assert len(json.loads(rendered.body)["quarters"]) == 3
+
+
+def test_a_reading_stamped_far_ahead_of_its_receive_time_is_dropped(monitor_conn, put):
+    start = put(charge_start(T0))
+    put(charge_meter_values(T0 + 420, "m1", [(iso(T0 + 420), 1_000_840)]))
+    put(charge_meter_values(T0 + 480, "m2", [("2090-01-01T00:00:00Z", 1_000_900)]))
+
+    session = assembled(monitor_conn, start, now=T0 + 600)
+
+    assert session.in_progress
+    assert session.clock_suspect
+    assert (session.energy_wh, energies(session)) == (840, [840])
+
+
+def test_a_reading_queued_offline_for_a_day_is_kept(monitor_conn, put):
+    start = put(charge_start(T0))
+    put(charge_meter_values(T0 + 86400, "late", [(iso(T0 + 420), 1_000_840)]))
+    put(charge_stop(T0 + 86460, "p", meter_stop=1_000_900, timestamp=iso(T0 + 840)))
+
+    session = assembled(monitor_conn, start)
+
+    assert session.energy_wh == 900
+    assert sum(energies(session)) == 900
 
 
 # --- flags ---------------------------------------------------------------------------------

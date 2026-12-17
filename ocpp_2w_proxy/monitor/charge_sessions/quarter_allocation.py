@@ -18,7 +18,8 @@ Algorithm, given the start point, the readings in between and the stop point (No
    7. Otherwise append r.
 4. points = accepted + [stop] (the stop only when given); end = points[-1]. With a single point the result is
    energy 0, no quarters.
-5. total = round(end.wh - start.wh).
+5. total = round(end.wh - start.wh), computed exactly, so huge registers cannot overflow. When end.at - start.at
+   exceeds MAX_SPAN_SECONDS (a charger clock that jumped), the result is that total without quarters, anomaly set.
 6. Spread, computed exactly with Fractions: between consecutive points p and q (dt = q.at - p.at > 0) the register
    rises linearly, so every quarter k gets (q.wh - p.wh) * overlap / dt, where overlap is the time of the segment that
    falls inside the quarter. The quarters run from the one holding start.at to the last one starting before end.at;
@@ -43,6 +44,7 @@ from fractions import Fraction
 
 QUARTER_SECONDS = 900
 MEASURED_GAP_SECONDS = 120.0
+MAX_SPAN_SECONDS = 64 * 86400  # longer than any session the locator can find, with its clock margins
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,7 +80,9 @@ def allocate(start: MeterPoint, readings: Sequence[MeterPoint], stop: MeterPoint
     if len(points) == 1:
         return Allocation(0, (), anomaly, start.at, start.at)
     end = points[-1]
-    total = round(end.wh - start.wh)
+    total = register_rise(start.wh, end.wh)
+    if end.at - start.at > MAX_SPAN_SECONDS:
+        return Allocation(total, (), True, start.at, end.at)
     shares, gaps = _shares(points)
     energies = _largest_remainder(shares, total)
     first = min(shares)
@@ -100,13 +104,18 @@ def allocate(start: MeterPoint, readings: Sequence[MeterPoint], stop: MeterPoint
     return Allocation(total, quarters, anomaly, start.at, end.at)
 
 
+def register_rise(low: float, high: float) -> int:
+    """``round(high - low)`` computed exactly: float subtraction of two huge registers can overflow to infinity."""
+    return round(Fraction(high) - Fraction(low))
+
+
 def _edge_case(start: MeterPoint, stop: MeterPoint) -> Allocation | None:
     if stop.wh < start.wh:
         return Allocation(None, (), True, start.at, stop.at)
     if stop.at < start.at:
-        return Allocation(round(stop.wh - start.wh), (), True, start.at, stop.at)
+        return Allocation(register_rise(start.wh, stop.wh), (), True, start.at, stop.at)
     if stop.at == start.at:
-        energy = round(stop.wh - start.wh)
+        energy = register_rise(start.wh, stop.wh)
         return Allocation(energy, (), energy != 0, start.at, stop.at)
     return None
 

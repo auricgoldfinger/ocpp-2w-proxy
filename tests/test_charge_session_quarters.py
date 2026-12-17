@@ -3,7 +3,7 @@ from datetime import UTC, datetime
 
 import pytest
 
-from ocpp_2w_proxy.monitor.charge_sessions.quarter_allocation import MeterPoint, allocate
+from ocpp_2w_proxy.monitor.charge_sessions.quarter_allocation import MAX_SPAN_SECONDS, MeterPoint, allocate
 
 
 def at(hour: int, minute: int, second: int = 0) -> float:
@@ -84,6 +84,29 @@ def test_running_session_stops_at_the_last_reading():
     assert energies(result) == [840]
     assert result.quarters[0].covered_to == at(10, 14)
     assert result.energy_wh == 840
+
+
+def test_a_span_beyond_any_session_has_the_energy_without_quarters():
+    start = MeterPoint(0.0, 1_000)  # a charger clock reset to 1970
+    stop = MeterPoint(at(10, 0), 3_000)
+
+    result = allocate(start, [], stop)
+
+    assert stop.at - start.at > MAX_SPAN_SECONDS
+    assert (result.energy_wh, result.quarters, result.anomaly) == (2_000, (), True)
+
+
+def test_a_running_session_with_a_reading_far_in_the_future_has_no_quarters():
+    result = allocate(point(10, 0, 0), [point(10, 14, 840), MeterPoint(253_402_300_000.0, 900)], None)
+
+    assert (result.energy_wh, result.quarters, result.anomaly) == (900, (), True)
+
+
+def test_registers_too_large_to_subtract_as_floats_still_give_an_exact_energy():
+    result = allocate(point(10, 0, -1e308), [], point(10, 30, 1e308))
+
+    assert result.energy_wh == 2 * int(1e308)
+    assert sum(energies(result)) == result.energy_wh
 
 
 def test_running_session_without_readings_has_no_energy():
