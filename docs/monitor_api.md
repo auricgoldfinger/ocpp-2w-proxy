@@ -302,8 +302,12 @@ stopped session add up exactly to meterStop − meterStart (largest-remainder ro
 | `stop_missing` | no StopTransaction, but the charger has since started another transaction |
 | `incomplete` | the Monitor lost events during the session (a Monitor Gap), or a start or stop exchange is itself incomplete |
 | `anomaly` | the data is inconsistent: a reading that is out of order, goes backwards or lies outside the session, a missing start or stop register, a stop below the start, or a register that restarts per session (see below) |
-| `clock_suspect` | a charger timestamp was unusable, or the median clock skew is over 120 s |
+| `clock_suspect` | a charger timestamp was unusable or implausible, or the median clock skew is over 120 s |
 | `zone_assumed` | a timestamp had no UTC offset and was read as UTC |
+
+A charger timestamp is implausible when it lies more than a day after the message was received, or more than 31
+days before it (a clock reset to 1970, say). A start or stop then takes the receive time instead, and such a reading
+is dropped. A start or stop register that is not a finite number (`NaN`, `Infinity`) counts as missing.
 
 Quarter alignment uses UTC instants. For Brussels this equals local quarter alignment, because its offset is a
 multiple of 15 minutes.
@@ -337,8 +341,14 @@ with a Belgian or Dutch region, but also turns `session_id` into a number; set t
 - 404 `not_found`: an unknown or excluded `session_id`.
 - 503 `query_too_slow`: the SQL ran over the 250 ms read limit. Narrow the filters.
 - 503 `query_too_large`: the period holds more than 5,000 MeterValues frames (a request decodes at most that many, and yields to the relay every 200 while decoding).
+  A listing without `quarters` reads only the first and last MeterValues of a session without a stop, so a car left
+  plugged in for days does not trigger this.
   Use a smaller `since`/`until` period or a lower `limit`; for one long session, read its detail in parts. This differs from `query_too_slow`, which is about SQL time and not
   about volume.
 
 **Known limitation.** A charger whose register restarts at 0 for each session is flagged `anomaly`: every reading
 falls below meterStart and is dropped, so the energy is spread as one straight line from start to stop.
+
+**Known limitation.** When the next session on the same connector reuses the transaction id, a session's stop is
+looked for only before that next start. A stop that arrives after it belongs to the next session, so the earlier
+session is then shown as `stop_missing`.
