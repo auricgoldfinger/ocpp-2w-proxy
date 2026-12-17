@@ -180,7 +180,7 @@ def render_detail(session: ChargeSession, query: ChargeSessionDetailQuery) -> Re
   - `status`: `running` or `stopped`.
   - `quarters`: `0` or `1`.
   - `before`: a cursor taken from `next`.
-  - `limit`: default 50, at most 200. The cost is bounded by a budget of 10,000 MeterValues frames per request; going over it gives 503 `query_too_large`.
+  - `limit`: default 50, at most 200. The cost is bounded by a budget of 5,000 MeterValues frames per request (halved from 10,000 by the T9 fallback); going over it gives 503 `query_too_large`.
   - `format`: `json` or `csv`. `csv` implies quarters.
   - `csv_style`: `rfc` (default) or `eu`.
   - `tz`: an IANA time zone, default Europe/Brussels.

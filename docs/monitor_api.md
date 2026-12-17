@@ -322,7 +322,7 @@ with a Belgian or Dutch region, but also turns `session_id` into a number; set t
   is not a cursor from `next`.
 - 404 `not_found`: an unknown or excluded `session_id`.
 - 503 `query_too_slow`: the SQL ran over the 250 ms read limit. Narrow the filters.
-- 503 `query_too_large`: the period holds more than 10,000 MeterValues frames (a request decodes at most that many).
+- 503 `query_too_large`: the period holds more than 5,000 MeterValues frames (a request decodes at most that many, and yields to the relay every 200 while decoding).
   Use a smaller date range or a lower `limit`. This differs from `query_too_slow`, which is about SQL time and not
   about volume.
 

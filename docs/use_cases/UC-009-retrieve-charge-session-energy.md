@@ -56,7 +56,7 @@
 
 ### A4: Request too large or too slow
 
-**Trigger:** The request needs more than 10,000 MeterValues, or its query takes too long (step 1, 3 or 5)  
+**Trigger:** The request needs more than 5,000 MeterValues, or its query takes too long (step 1, 3 or 5)  
 **Flow:**
 
 1. System refuses with 503 `query_too_large` or `query_too_slow` and changes nothing.
