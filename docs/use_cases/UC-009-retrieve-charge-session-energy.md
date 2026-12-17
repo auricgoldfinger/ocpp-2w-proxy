@@ -86,7 +86,7 @@
 
 ### BR-001: Quarter alignment
 
-Quarter-Hours are aligned on UTC instants at :00, :15, :30 and :45, counted from 00:00. For a time zone whose offset is a multiple of 15 minutes, such as Europe/Brussels, this equals the local alignment. The time zone only sets the local labels and how a date or datetime without offset is read.
+Quarter-Hours are aligned on UTC instants at :00, :15, :30 and :45, counted from 00:00. For a time zone whose offset is a multiple of 15 minutes, such as Europe/Brussels, this equals the local alignment. The time zone only sets the local labels and how a date and time without offset is read. The period is given as an ISO date and time with at least the hour; a bare date or an epoch is refused.
 
 ### BR-002: Interpolation
 

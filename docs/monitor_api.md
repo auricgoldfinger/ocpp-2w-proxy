@@ -218,7 +218,7 @@ Query parameters, all optional; empty values are ignored and an unknown paramete
 |---|---|
 | `charger` | charger id |
 | `connector` | connector id, an integer of at least 1 |
-| `since` | an epoch, or an ISO date or datetime; a date or naive datetime is read in `tz` (a date is local midnight) |
+| `since` | an ISO date and time with at least the hour, such as `2026-12-01T00:00`; without an offset it is read in `tz`. A bare date or an epoch gets 400 |
 | `until` | same format, exclusive; must be after `since` |
 | `status` | `running` or `stopped` |
 | `quarters` | `1` adds the quarters to each session, `0` (default) omits them |

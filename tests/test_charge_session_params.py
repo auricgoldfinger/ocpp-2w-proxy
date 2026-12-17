@@ -33,11 +33,11 @@ def test_a_limit_above_the_maximum_is_clamped():
 def test_every_parameter_is_read():
     query = parse_charge_session_query(
         {"charger": "cp", "connector": "2", "status": "stopped", "quarters": "1", "csv_style": "eu", "before": "c",
-         "tz": "UTC", "since": "10", "until": "20", "limit": "5"}
+         "tz": "UTC", "since": "2026-12-17T10:00Z", "until": "2026-12-17T11:00Z", "limit": "5"}
     )  # fmt: skip
 
     assert query.filter.charger == "cp"
-    assert (query.filter.connector, query.filter.since, query.filter.until) == (2, 10.0, 20.0)
+    assert (query.filter.connector, query.filter.since, query.filter.until) == (2, 1797501600.0, 1797505200.0)
     assert (query.filter.before, query.filter.limit) == ("c", 5)
     assert (query.status, query.quarters, query.csv_style, query.tz) == ("stopped", True, "eu", ZoneInfo("UTC"))
 
@@ -56,10 +56,16 @@ def test_every_parameter_is_read():
         {"tz": "../etc"},
         {"tz": "Europe"},
         {"since": "abc"},
-        {"until": "2026-13-45"},
-        {"since": "20", "until": "10"},
-        {"since": "10", "until": "10"},
+        {"until": "2026-13-45T10"},
+        {"since": "2026-12-17T11:00", "until": "2026-12-17T10:00"},
+        {"since": "2026-12-17T10:00", "until": "2026-12-17T10:00"},
         {"since": "9" * 400},
+        {"since": "1797501600"},
+        {"since": "1797501600.5"},
+        {"since": "20261217"},
+        {"since": "20261217T10"},
+        {"since": "2026-12-17"},
+        {"until": "2026-12-17T"},
         {"unknown": "1"},
     ],
 )
@@ -70,17 +76,17 @@ def test_a_bad_value_is_400(params):
     assert (raised.value.status, raised.value.code) == (400, "bad_request")
 
 
-def test_a_date_is_local_midnight_and_the_day_of_the_summer_time_switch_has_23_hours():
-    query = parse_charge_session_query({"since": "2026-03-29", "until": "2026-03-30"})
+def test_local_midnights_around_the_summer_time_switch_are_23_hours_apart():
+    query = parse_charge_session_query({"since": "2026-03-29T00:00", "until": "2026-03-30T00"})
 
     assert (query.filter.since, query.filter.until) == (1774738800.0, 1774821600.0)
 
 
-def test_iso_with_zone_naive_iso_and_epoch_all_parse():
-    query = parse_charge_session_query({"since": "2026-12-17T10:00:00Z", "until": "2026-12-17T12:00:00"})
+def test_iso_with_zone_and_naive_iso_both_parse():
+    query = parse_charge_session_query({"since": "2026-12-17T10:00:00Z", "until": "2026-12-17 12:00:00"})
     assert (query.filter.since, query.filter.until) == (1797501600.0, 1797505200.0)  # until is 12:00 Brussels = 11:00Z
 
-    assert parse_charge_session_query({"since": "1797501600.5"}).filter.since == 1797501600.5
+    assert parse_charge_session_query({"since": "2026-12-17T10:00:00.5Z"}).filter.since == 1797501600.5
 
 
 def test_the_tz_decides_how_a_naive_value_is_read():

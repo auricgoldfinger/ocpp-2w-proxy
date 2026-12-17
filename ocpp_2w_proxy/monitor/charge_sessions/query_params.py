@@ -1,12 +1,12 @@
 """The query string of the charge-session routes parsed into query dataclasses; anything malformed is a 400.
 
 An empty value means the parameter is not set. ``tz`` is read first because it fixes how a naive ``since`` or
-``until`` is understood.
+``until`` is understood. ``since`` and ``until`` are ISO date-times with at least the hour; a bare date or an epoch
+is refused, so a client always says which instant it means.
 """
 
 from __future__ import annotations
 
-import math
 import re
 from collections.abc import Callable, Collection, Mapping
 from datetime import datetime
@@ -29,7 +29,7 @@ MAX_LIMIT = 200
 STATUSES = frozenset({"running", "stopped"})
 CSV_STYLES = frozenset({"rfc", "eu"})
 FLAGS = {"1": True, "0": False}
-EPOCH = re.compile(r"-?[0-9]+(\.[0-9]+)?")
+DATE_TIME = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}")  # an extended ISO date and at least the hour
 FILTER_FIELDS = ("charger", "connector", "since", "until", "before", "limit")
 
 
@@ -107,14 +107,14 @@ def _limit(name: str, value: str) -> int:
 
 
 def _instant(name: str, value: str, *, zone: ZoneInfo) -> float:
-    """Epoch seconds from an epoch, or an ISO date or datetime; a naive one is local time in ``zone``."""
+    """Epoch seconds from an ISO date-time with at least the hour; a naive one is local time in ``zone``."""
+    problem = f"{name} must be an ISO date and time with at least the hour, such as 2026-12-17T10:00"
+    if not DATE_TIME.match(value):
+        raise _bad(problem)
     try:
-        seconds = float(value) if EPOCH.fullmatch(value) else _local_instant(value, zone)
+        return _local_instant(value, zone)
     except ValueError, OverflowError:
-        raise _bad(f"{name} must be epoch seconds or an ISO date or datetime") from None
-    if not math.isfinite(seconds):
-        raise _bad(f"{name} must be epoch seconds or an ISO date or datetime")
-    return seconds
+        raise _bad(problem) from None
 
 
 def _local_instant(value: str, zone: ZoneInfo) -> float:
