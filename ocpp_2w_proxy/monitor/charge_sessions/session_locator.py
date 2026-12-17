@@ -21,7 +21,7 @@ from ..queries import ReadTooLarge, format_cursor, parse_cursor
 
 RECEIVE_SLACK_SECONDS = 300.0  # a message the charger queued may be received a little after its session ended
 MAX_SESSION_SECONDS = 31 * 86400
-MAX_METER_FRAMES = 10_000
+MAX_METER_FRAMES = 5_000
 
 _EXCHANGE_COLUMNS = "id, exchange_id, charger_id, started_at, transaction_id, connector_id, id_tag, incomplete"
 _ANCHOR_COLUMNS = "id, exchange_id, charger_id, started_at, transaction_id"

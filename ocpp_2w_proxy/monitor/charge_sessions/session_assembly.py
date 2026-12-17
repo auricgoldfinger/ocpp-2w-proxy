@@ -6,6 +6,7 @@ Everything here runs after the read transaction, so decoding payloads does not c
 from __future__ import annotations
 
 import statistics
+import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -18,6 +19,7 @@ from .quarter_allocation import Allocation, MeterPoint, QuarterEnergy, allocate
 from .session_locator import RawExchange, RawFrame, RawSession
 
 MAX_CLOCK_SKEW_SECONDS = 120.0
+DECODE_SLICE = 200  # payloads decoded between two yields of the GIL to the relay
 _ACCEPTED = "Accepted"
 
 
@@ -150,7 +152,9 @@ def _text(value: object) -> str | None:
 
 def _meter_value_calls(raw: RawSession) -> list[_MeterValuesCall]:
     calls = []
-    for exchange in raw.meter_values or ():
+    for number_decoded, exchange in enumerate(raw.meter_values or (), start=1):
+        if number_decoded % DECODE_SLICE == 0:
+            time.sleep(0)  # lets the event loop's thread take the GIL: relay latency outranks this read
         frame = _first_frame(exchange, "in", "call")
         payload = _payload(frame)
         if frame is None or payload.get("connectorId") == 0:
